@@ -3,6 +3,8 @@ package storetest
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -95,6 +97,35 @@ func Run(t *testing.T, open func(t *testing.T) kv.Store) {
 		}
 		g[0] = 'y'
 		wantValue(t, s, "a", "x")
+	})
+
+	t.Run("Concurrent", func(t *testing.T) {
+		s := fresh(t)
+		var workers sync.WaitGroup
+		for worker := range 4 {
+			workers.Go(func() {
+				for round := range 200 {
+					key := []byte(fmt.Sprintf("w%d-k%d", worker, round%10))
+					if err := s.Put(key, []byte("v")); err != nil {
+						t.Error(err)
+						return
+					}
+					if _, err := s.Get(key); err != nil {
+						t.Error(err)
+						return
+					}
+					if err := s.Delete(key); err != nil {
+						t.Error(err)
+						return
+					}
+					if _, err := s.Scan(nil, nil); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			})
+		}
+		workers.Wait()
 	})
 }
 

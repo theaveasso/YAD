@@ -18,6 +18,8 @@ func New() *Store {
 }
 
 func (s *Store) Get(key []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	value, ok := s.data[string(key)]
 	if !ok {
 		return nil, kv.ErrNotFound
@@ -38,6 +40,8 @@ func (s *Store) Put(key, value []byte) error {
 }
 
 func (s *Store) Delete(key []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.data, string(key))
 	return nil
 }
