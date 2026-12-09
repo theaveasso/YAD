@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/metrics"
 	"github.com/theaveasso/YAD/internal/naive"
@@ -61,7 +62,7 @@ func openStore(engineName, dataDir string) (kv.Store, error) {
 		}
 		return naive.Open(filepath.Join(dataDir, "naive.log"))
 	case "lsm":
-		return nil, fmt.Errorf("engine %q is not built yet", engineName)
+		return lsm.Open(dataDir, lsm.DefaultOptions())
 	default:
 		return nil, fmt.Errorf("unknown engine %q (want mem | naive | lsm)", engineName)
 	}
