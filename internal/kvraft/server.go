@@ -118,4 +118,19 @@ func (server *Server) wakeWaiter(index int, result applyResult) {
 }
 
 func (server *Server) applyMessage(message raft.ApplyMsg) {
+	command, err := decodeCommand(message.Command)
+	if err != nil {
+		return
+	}
+
+	result := applyResult{requestID: command.RequestID}
+	switch command.Operation {
+	case OperationGet:
+		result.value, result.err = server.store.Get(command.Key)
+	case OperationPut:
+		result.err = server.store.Put(command.Key, command.Value)
+	case OperationDelete:
+		result.err = server.store.Delete(command.Key)
+	}
+	server.wakeWaiter(message.Index, result)
 }
