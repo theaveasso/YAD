@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/metrics"
@@ -30,11 +31,12 @@ const usage = `commands:
   exit                  quit`
 
 func main() {
-	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm")
+	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm | remote")
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
+	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
 	flag.Parse()
 
-	store, err := openStore(*engineName, *dataDir)
+	store, err := openStore(*engineName, *dataDir, *addresses)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "yad:", err)
 		os.Exit(2)
@@ -45,7 +47,7 @@ func main() {
 	runShell(store, os.Stdin, os.Stdout)
 }
 
-func openStore(engineName, dataDir string) (kv.Store, error) {
+func openStore(engineName, dataDir, addresses string) (kv.Store, error) {
 	switch engineName {
 	case "mem":
 		return memstore.New(), nil
@@ -56,8 +58,10 @@ func openStore(engineName, dataDir string) (kv.Store, error) {
 		return naive.Open(filepath.Join(dataDir, "naive.log"))
 	case "lsm":
 		return lsm.Open(dataDir, lsm.DefaultOptions())
+	case "remote":
+		return kvraft.NewRemoteStore(strings.Split(addresses, ",")), nil
 	default:
-		return nil, fmt.Errorf("unknown engine %q (want mem | naive | lsm)", engineName)
+		return nil, fmt.Errorf("unknown engine %q (want mem | naive | lsm | remote)", engineName)
 	}
 }
 

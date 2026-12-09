@@ -1,0 +1,129 @@
+package kvraft
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/theaveasso/YAD/internal/kv"
+)
+
+var ErrScanUnsupported = errors.New("kvraft: scan is not supported over the cluster yet")
+
+type RemoteStore struct {
+	addresses  []string
+	httpClient *http.Client
+	retryFor   time.Duration
+
+	mu        sync.Mutex
+	preferred string
+}
+
+func NewRemoteStore(addresses []string) *RemoteStore {
+	return &RemoteStore{
+		addresses:  addresses,
+		httpClient: &http.Client{Timeout: 3 * time.Second},
+		retryFor:   5 * time.Second,
+		preferred:  addresses[0],
+	}
+}
+
+func (store *RemoteStore) Get(key []byte) ([]byte, error) {
+	return store.do(http.MethodGet, key, nil)
+}
+
+func (store *RemoteStore) Put(key, value []byte) error {
+	if len(key) == 0 {
+		return kv.ErrEmptyKey
+	}
+	_, err := store.do(http.MethodPut, key, value)
+	return err
+}
+
+func (store *RemoteStore) Delete(key []byte) error {
+	_, err := store.do(http.MethodDelete, key, nil)
+	return err
+}
+
+func (store *RemoteStore) Scan(start, end []byte) ([]kv.KV, error) {
+	return nil, ErrScanUnsupported
+}
+
+func (store *RemoteStore) Close() error {
+	store.httpClient.CloseIdleConnections()
+	return nil
+}
+
+func (store *RemoteStore) target() string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.preferred
+}
+
+func (store *RemoteStore) switchTo(address string) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.preferred = address
+}
+
+func (store *RemoteStore) nextAfter(address string) string {
+	for position, candidate := range store.addresses {
+		if candidate == address {
+			return store.addresses[(position+1)%len(store.addresses)]
+		}
+	}
+	return store.addresses[0]
+}
+
+func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
+	deadline := time.Now().Add(store.retryFor)
+	var lastErr error
+	for time.Now().Before(deadline) {
+		address := store.target()
+		request, err := http.NewRequest(method, "http://"+address+"/kv/"+url.PathEscape(string(key)), bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		response, err := store.httpClient.Do(request)
+		if err != nil {
+			lastErr = err
+			store.switchTo(store.nextAfter(address))
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		responseBody, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+
+		switch response.StatusCode {
+		case http.StatusOK:
+			return responseBody, nil
+		case http.StatusNoContent:
+			return nil, nil
+		case http.StatusNotFound:
+			return nil, kv.ErrNotFound
+		case http.StatusBadRequest:
+			return nil, kv.ErrEmptyKey
+		case http.StatusMisdirectedRequest:
+			lastErr = ErrNotLeader
+			if leader := response.Header.Get(LeaderHeader); leader != "" && leader != address {
+				store.switchTo(leader)
+			} else {
+				store.switchTo(store.nextAfter(address))
+				time.Sleep(50 * time.Millisecond)
+			}
+		case http.StatusServiceUnavailable:
+			lastErr = ErrTimeout
+			store.switchTo(store.nextAfter(address))
+			time.Sleep(50 * time.Millisecond)
+		default:
+			return nil, fmt.Errorf("kvraft: %s %s: %d %s", method, address, response.StatusCode, strings.TrimSpace(string(responseBody)))
+		}
+	}
+	return nil, fmt.Errorf("kvraft: no leader answered within %v: %w", store.retryFor, lastErr)
+}

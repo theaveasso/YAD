@@ -19,6 +19,7 @@ type Node struct {
 
 	currentTerm int
 	votedFor    int
+	leaderID    int
 	log         []LogEntry
 	role        Role
 
@@ -41,6 +42,7 @@ func NewNode(config Config, transport Transport, applyCh chan<- ApplyMsg) *Node 
 		applyCh:    applyCh,
 		random:     rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(config.ID))),
 		votedFor:   -1,
+		leaderID:   -1,
 		log:        []LogEntry{{Term: 0}},
 		role:       Follower,
 		nextIndex:  map[int]int{},
@@ -88,6 +90,12 @@ func (node *Node) State() (term int, isLeader bool) {
 	return node.currentTerm, node.role == Leader
 }
 
+func (node *Node) LeaderID() int {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return node.leaderID
+}
+
 func (node *Node) run() {
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
@@ -123,6 +131,7 @@ func (node *Node) becomeFollower(term int) {
 	if term > node.currentTerm {
 		node.currentTerm = term
 		node.votedFor = -1
+		node.leaderID = -1
 	}
 	node.role = Follower
 }
@@ -194,6 +203,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	}
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
+	node.leaderID = args.LeaderID
 
 	lastIndex, _ := node.lastLogIndexAndTerm()
 	if args.PrevLogIndex > lastIndex || node.log[args.PrevLogIndex].Term != args.PrevLogTerm {
@@ -265,6 +275,7 @@ func (node *Node) startElection() {
 
 func (node *Node) becomeLeader() {
 	node.role = Leader
+	node.leaderID = node.config.ID
 	lastIndex, _ := node.lastLogIndexAndTerm()
 	for _, peerID := range node.otherPeers() {
 		node.nextIndex[peerID] = lastIndex + 1

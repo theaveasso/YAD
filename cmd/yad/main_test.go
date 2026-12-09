@@ -22,7 +22,7 @@ func TestShellSession(t *testing.T) {
 }
 
 func TestUnknownEngine(t *testing.T) {
-	if _, err := openStore("nope", t.TempDir()); err == nil {
+	if _, err := openStore("nope", t.TempDir(), ""); err == nil {
 		t.Fatal("openStore(nope) = nil error, want error")
 	}
 }

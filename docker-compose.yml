@@ -1,0 +1,26 @@
+x-node: &node
+  build: .
+  image: yad:dev
+  restart: "no"
+
+services:
+  node0:
+    <<: *node
+    command: ["--id", "0", "--peers", "0=node0:7000,1=node1:7000,2=node2:7000", "--peer-http", "0=localhost:8000,1=localhost:8001,2=localhost:8002", "--http", ":8000", "--dir", "/data"]
+    ports: ["8000:8000"]
+    volumes: ["node0-data:/data"]
+  node1:
+    <<: *node
+    command: ["--id", "1", "--peers", "0=node0:7000,1=node1:7000,2=node2:7000", "--peer-http", "0=localhost:8000,1=localhost:8001,2=localhost:8002", "--http", ":8001", "--dir", "/data"]
+    ports: ["8001:8001"]
+    volumes: ["node1-data:/data"]
+  node2:
+    <<: *node
+    command: ["--id", "2", "--peers", "0=node0:7000,1=node1:7000,2=node2:7000", "--peer-http", "0=localhost:8000,1=localhost:8001,2=localhost:8002", "--http", ":8002", "--dir", "/data"]
+    ports: ["8002:8002"]
+    volumes: ["node2-data:/data"]
+
+volumes:
+  node0-data:
+  node1-data:
+  node2-data:
