@@ -143,7 +143,31 @@ func (node *Node) otherPeers() []int {
 func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	return RequestVoteReply{Term: node.currentTerm}
+
+	if args.Term > node.currentTerm {
+		node.becomeFollower(args.Term)
+	}
+	if args.Term < node.currentTerm {
+		return RequestVoteReply{Term: node.currentTerm, VoteGranted: false}
+	}
+
+	canVote := false
+	if node.votedFor == -1 || node.votedFor == args.CandidateID {
+		canVote = true
+	}
+
+	lastIndex, lastTerm := node.lastLogIndexAndTerm()
+	upToDate := false
+	if (args.LastLogTerm > lastTerm || args.LastLogTerm == lastTerm) && args.LastLogIndex >= lastIndex {
+		upToDate = true
+	}
+
+	grant := canVote && upToDate
+	if grant {
+		node.votedFor = args.CandidateID
+		node.resetElectionDeadline()
+	}
+	return RequestVoteReply{Term: node.currentTerm, VoteGranted: grant}
 }
 
 func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
