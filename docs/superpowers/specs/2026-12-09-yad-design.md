@@ -1,0 +1,183 @@
+# YAD — Design
+
+*A distributed key-value store built from scratch while reading
+Designing Data-Intensive Applications (DDIA), deployed with real
+infrastructure-as-code, and shared in public.*
+
+Status: living document. Updated as the project grows.
+
+## Intent and why
+
+- **Who it's for:** recruiters and hiring managers for backend roles that want
+  distributed-systems and infra knowledge.
+- **What it must prove:** the author understands replication, partitioning,
+  consensus, transactions and failure handling *from the inside*, and can
+  deploy and operate what they build.
+- **How:** each DDIA chapter becomes a working, demoable feature, posted publicly
+  (LinkedIn / X / blog) as it lands.
+- **Open-ended by design.** There is no "done". The project is a growing system
+  plus a public log of what was learned. Milestones are an ordered backlog, not
+  deadlines. Any milestone that ships is a complete, showable state.
+
+## Goals
+
+1. Every milestone leaves the system **runnable and demoable** (a command, a
+   test, or a recording someone can watch).
+2. Core distributed pieces are **written by hand** (storage engine, Raft,
+   partitioning, MVCC) — not wrapped libraries.
+3. Correctness is **proven, not claimed**: linearizability checking under
+   injected faults.
+4. The whole environment comes up from code: `terraform apply` on a laptop.
+5. Each milestone produces a **public artifact**: a post, a diagram, a GIF/video,
+   benchmark numbers.
+
+## Non-goals
+
+- Production readiness, a SQL layer, or competing with etcd/CockroachDB.
+- Real cloud spend. Everything runs locally (cloud is an optional later milestone).
+- A UI beyond Grafana dashboards and a CLI.
+
+## Anti-goals (failure even if it "works")
+
+- A tutorial Raft clone with no tests under failure.
+- Using `hashicorp/raft`, `etcd/raft`, Pebble, BadgerDB, etc. for the parts the
+  project claims to build.
+- Long stretches with nothing to show publicly.
+- A repo a recruiter can't run or understand in 5 minutes (README must have a
+  one-command demo and an architecture diagram).
+
+## Constraints
+
+- Author works ~8 h/day; wants visible output fast.
+- Local only: Windows 11 + Docker Desktop (~8 GB RAM for Docker).
+- Language: **Go**.
+
+## Approaches considered
+
+| Option | Trade-off | Outcome |
+|---|---|---|
+| **Distributed KV store from scratch** | Hardest (Raft ~2 weeks), but covers nearly every DDIA chapter and every infra interview topic | **Chosen** |
+| Kafka-style distributed log | Simpler, good for streaming roles; thin on consensus/transactions | Rejected |
+| Product on top of Postgres/Kafka/CDC/k8s | Fastest to demo; shows *using* distributed systems, not understanding them | Rejected |
+
+Infra choices made in conversation:
+
+- **kind** (Kubernetes in Docker) for the cluster — local, free, multi-node.
+- **Floci** (open-source local AWS emulator, `localhost:4566`) for AWS services.
+  Chosen over LocalStack. EKS emulation is not assumed; Kubernetes runs in kind.
+- **Terraform** with the AWS provider pointed at Floci. Switching to real AWS =
+  changing the endpoint config.
+- Flux/GitOps was considered and **dropped** (a misunderstanding of "Floci").
+
+## Architecture
+
+```
+              client CLI / HTTP-gRPC API
+                         │
+          ┌──────────────┼──────────────┐
+          ▼              ▼              ▼
+      ┌────────┐     ┌────────┐     ┌────────┐      one Raft group
+      │ node 1 │◄───►│ node 2 │◄───►│ node 3 │      per shard (later:
+      │ Raft   │     │ Raft   │     │ Raft   │      many shards)
+      │ MVCC   │     │ MVCC   │     │ MVCC   │
+      │ LSM    │     │ LSM    │     │ LSM    │
+      └───┬────┘     └───┬────┘     └───┬────┘
+          └──── snapshots / SSTables ───┘
+                         ▼
+               S3 (Floci, localhost:4566)
+
+  kind cluster ── StatefulSet for nodes, Prometheus + Grafana, Chaos Mesh
+  Terraform ───── creates kind cluster, S3 buckets, IAM, Helm releases;
+                  Terraform state stored in S3 (Floci)
+```
+
+Layers, bottom-up:
+
+1. **Storage engine** — WAL, memtable (skiplist), SSTables, sparse index,
+   bloom filters, compaction.
+2. **Replication** — Raft: leader election, log replication, persistence,
+   snapshots, membership changes.
+3. **Partitioning** — keyspace split into shards, each its own Raft group;
+   rebalancing.
+4. **Transactions** — MVCC with snapshot isolation (later: serializable).
+5. **Object storage** — snapshot/SSTable upload to S3; a new or wiped node
+   restores from S3.
+6. **Operations** — metrics, dashboards, chaos experiments, linearizability
+   checker in CI.
+
+## Roadmap (ordered backlog, open-ended)
+
+Each milestone: code + tests + README section + a public post.
+
+| # | Milestone | DDIA | Demo / post |
+|---|---|---|---|
+| M0 | Repo skeleton, CI, single-node in-memory KV with CLI | Ch 1 | "Day 1: starting a database from scratch" |
+| M1 | LSM storage engine: WAL, memtable, SSTables, compaction, crash recovery | Ch 3 | Kill -9 mid-write, data survives; LSM vs naive benchmarks |
+| M2 | Raft: election + log replication, 3 nodes on localhost | Ch 5, 9 | Kill the leader, watch re-election |
+| M3 | Raft hardening: persistence, snapshots, linearizability checker | Ch 9 | Checker passes under random partitions |
+| M4 | Deploy: kind + Terraform + Floci, StatefulSet, Prometheus/Grafana | — | `terraform apply` → live dashboard GIF |
+| M5 | S3 snapshots + restore via Floci | Ch 3, 5 | Wipe a node's disk, it rebuilds from S3 |
+| M6 | Chaos Mesh experiments in-cluster, checker running against the cluster | Ch 8 | Dashboard stays correct while chaos kills leaders |
+| M7 | Partitioning: multiple Raft groups, routing, rebalancing | Ch 6 | Add a node, shards move live |
+| M8 | MVCC + snapshot isolation transactions | Ch 7 | Write-skew demo and how isolation level changes it |
+| M9+ | Open backlog: serializable isolation, secondary indexes, CDC stream out (Ch 11), batch export (Ch 10), real-AWS deploy, read replicas / follower reads, leases, multi-region simulation | 10–12 | One post each |
+
+Ordering rationale: infra (M4–M6) lands right after single-group Raft works, so
+the visible "it survives chaos" story arrives early, and later features
+(partitioning, transactions) are developed against the real deploy setup.
+
+## Testing strategy
+
+- Unit tests per package; deterministic tests for Raft using a simulated
+  network/clock where practical.
+- A history-recording client + linearizability checker (e.g. Porcupine) run
+  locally, in CI, and against the kind cluster under Chaos Mesh.
+- Benchmarks published with each storage/replication milestone.
+
+## Public-sharing rhythm
+
+- One post per milestone (minimum), each with something visual: diagram,
+  terminal recording, Grafana GIF, or benchmark chart.
+- `docs/journal/` in the repo: short notes per chapter (what the book says,
+  what surprised me while building it).
+
+## Decisions from builder check (author's calls, open to change)
+
+- **Transactions scope:** M8 is single-shard snapshot isolation. Cross-shard
+  transactions (2PC or Percolator-style, shared timestamp oracle) are their own
+  later milestone in the M9+ backlog. M7's MVCC key format should still carry a
+  timestamp so that later step needs no rewrite.
+- **Recruiter demo:** a lightweight `docker compose up` (3 nodes + a
+  "kill the leader" script) available from M2/M3 and kept green in CI. The full
+  kind/Terraform/Floci stack is the "deep" demo, documented separately with RAM
+  requirements and a prerequisite check script.
+- **Floci + Terraform bootstrap:** Floci runs as its own Docker container
+  outside kind, attached to the kind Docker network so pods reach it by name.
+  Two Terraform stages: `infra/bootstrap` (local state; creates the state
+  bucket) then `infra/main` (S3 backend on Floci; kind cluster, buckets, IAM,
+  Helm). A `make up` wrapper runs Floci start → bootstrap → main.
+- **M5 restore scope:** single-node rebuild first (download latest snapshot
+  from S3, then catch up from the leader via Raft). Full-cluster disaster
+  recovery from S3 is an M9+ backlog item.
+- **Fault injection fallback:** M3 adds a fault layer in the app's own
+  transport (drop / delay / partition messages). It powers deterministic tests
+  and is the fallback if Chaos Mesh network faults don't work on Docker
+  Desktop's WSL2 kernel. Chaos Mesh pod-kill is still the M6 target.
+
+## Who writes the code (author's decision)
+
+**The author writes the core logic by hand; Claude coaches.** For each step,
+Claude prepares files, function signatures, tests and scaffolding; the author
+writes the meaningful logic (typically 10–40 lines per step: e.g. Raft vote
+handling, compaction merge, conflict detection). Plans must therefore be a
+learning sequence: small steps tied to DDIA chapters, test-first, each step
+ending with the author making a failing test pass. Expected pace: ~12–16 weeks
+for M0–M8 at ~8 h/day.
+
+## Left to the builder
+
+- Package layout, RPC framework (gRPC vs net/rpc vs HTTP), serialization format.
+- Exact SSTable file format and compaction strategy (size-tiered vs leveled) —
+  pick one, document why.
+- Which Floci services beyond S3/IAM to use.
+- Helm chart vs plain manifests for the StatefulSet.
