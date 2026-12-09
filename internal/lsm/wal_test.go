@@ -1,6 +1,7 @@
 package lsm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,4 +117,43 @@ func TestWALCorruptChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSameEntries(t, replayAll(t, path), written[:9])
+}
+
+// halfWriteFile writes only half of the first Write and returns an error
+// (like a full disk), then behaves normally.
+type halfWriteFile struct {
+	*os.File
+	failedOnce bool
+}
+
+func (file *halfWriteFile) Write(data []byte) (int, error) {
+	if !file.failedOnce {
+		file.failedOnce = true
+		written, _ := file.File.Write(data[:len(data)/2])
+		return written, errors.New("no space left on device")
+	}
+	return file.File.Write(data)
+}
+
+// Review finding: after a partial write, later "successful" appends sit
+// behind a torn record and are silently lost on replay. Once an append
+// fails, every later append must fail too.
+func TestWALFailedAppendPoisonsLaterAppends(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.log")
+	wal, err := OpenWAL(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wal.Append(putEntry("before", "1")); err != nil {
+		t.Fatal(err)
+	}
+	wal.logFile = &halfWriteFile{File: wal.logFile.(*os.File)}
+	if err := wal.Append(putEntry("torn", "2")); err == nil {
+		t.Fatal("Append with a half write returned nil")
+	}
+	if err := wal.Append(putEntry("after", "3")); err == nil {
+		t.Fatal("Append after a failed Append succeeded; it would be lost behind the torn record on replay")
+	}
+	wal.Close()
+	assertSameEntries(t, replayAll(t, path), []Entry{putEntry("before", "1")})
 }

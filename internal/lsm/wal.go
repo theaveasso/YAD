@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -13,9 +14,18 @@ var errTornRecord = errors.New("lsm: torn WAL record")
 
 const walHeaderSize = 4 + 1 + 4 + 4
 
+// walFile is the part of *os.File the WAL uses (an interface so tests can
+// inject write failures).
+type walFile interface {
+	Write(data []byte) (int, error)
+	Sync() error
+	Close() error
+}
+
 type WAL struct {
-	logFile   *os.File
-	syncEvery bool // fsync after every Append
+	logFile   walFile
+	syncEvery bool  // fsync after every Append
+	failed    error // set by the first failed Append; the WAL refuses writes after it
 }
 
 func OpenWAL(path string, syncEvery bool) (*WAL, error) {
@@ -27,11 +37,21 @@ func OpenWAL(path string, syncEvery bool) (*WAL, error) {
 }
 
 func (w *WAL) Append(entry Entry) error {
+	// A failed write may have left half a record at the end of the file.
+	// Anything appended after it would sit behind a torn record and be
+	// dropped by ReplayWAL, so once one Append fails, all later ones fail.
+	if w.failed != nil {
+		return fmt.Errorf("lsm: WAL unusable after earlier failure: %w", w.failed)
+	}
 	if _, err := w.logFile.Write(encodeWALRecord(entry)); err != nil {
+		w.failed = err
 		return err
 	}
 	if w.syncEvery {
-		return w.logFile.Sync()
+		if err := w.logFile.Sync(); err != nil {
+			w.failed = err
+			return err
+		}
 	}
 	return nil
 }
