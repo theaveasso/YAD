@@ -1,0 +1,167 @@
+package raft
+
+import (
+	"math/rand/v2"
+	"sync"
+	"time"
+)
+
+const tickInterval = 10 * time.Millisecond
+
+type Node struct {
+	mu        sync.Mutex
+	config    Config
+	transport Transport
+	applyCh   chan<- ApplyMsg
+	random    *rand.Rand
+
+	currentTerm int
+	votedFor    int
+	log         []LogEntry
+	role        Role
+
+	commitIndex int
+	lastApplied int
+	nextIndex   map[int]int
+	matchIndex  map[int]int
+
+	electionDeadline  time.Time
+	lastHeartbeatSent time.Time
+
+	stopCh   chan struct{}
+	stopOnce sync.Once
+}
+
+func NewNode(config Config, transport Transport, applyCh chan<- ApplyMsg) *Node {
+	node := &Node{
+		config:     config,
+		transport:  transport,
+		applyCh:    applyCh,
+		random:     rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(config.ID))),
+		votedFor:   -1,
+		log:        []LogEntry{{Term: 0}},
+		role:       Follower,
+		nextIndex:  map[int]int{},
+		matchIndex: map[int]int{},
+		stopCh:     make(chan struct{}),
+	}
+	node.resetElectionDeadline()
+	return node
+}
+
+func (node *Node) Start() {
+	go node.run()
+}
+
+func (node *Node) Stop() {
+	node.stopOnce.Do(func() { close(node.stopCh) })
+}
+
+func (node *Node) stopped() bool {
+	select {
+	case <-node.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (node *Node) State() (term int, isLeader bool) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return node.currentTerm, node.role == Leader
+}
+
+func (node *Node) run() {
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-node.stopCh:
+			return
+		case <-ticker.C:
+			node.tick()
+		}
+	}
+}
+
+func (node *Node) tick() {
+	node.mu.Lock()
+	now := time.Now()
+	heartbeatDue := node.role == Leader && now.Sub(node.lastHeartbeatSent) >= node.config.HeartbeatInterval
+	electionDue := node.role != Leader && now.After(node.electionDeadline)
+	if heartbeatDue {
+		node.lastHeartbeatSent = now
+	}
+	node.mu.Unlock()
+
+	if heartbeatDue {
+		node.sendHeartbeats()
+	}
+	if electionDue {
+		node.startElection()
+	}
+	node.applyCommitted()
+}
+
+func (node *Node) becomeFollower(term int) {
+	if term > node.currentTerm {
+		node.currentTerm = term
+		node.votedFor = -1
+	}
+	node.role = Follower
+}
+
+func (node *Node) resetElectionDeadline() {
+	spread := node.config.ElectionTimeoutMax - node.config.ElectionTimeoutMin
+	timeout := node.config.ElectionTimeoutMin
+	if spread > 0 {
+		timeout += time.Duration(node.random.Int64N(int64(spread)))
+	}
+	node.electionDeadline = time.Now().Add(timeout)
+}
+
+func (node *Node) lastLogIndexAndTerm() (index, term int) {
+	index = len(node.log) - 1
+	return index, node.log[index].Term
+}
+
+func (node *Node) majority() int {
+	return len(node.config.Peers)/2 + 1
+}
+
+func (node *Node) otherPeers() []int {
+	var others []int
+	for _, peerID := range node.config.Peers {
+		if peerID != node.config.ID {
+			others = append(others, peerID)
+		}
+	}
+	return others
+}
+
+func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return RequestVoteReply{Term: node.currentTerm}
+}
+
+func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return AppendEntriesReply{Term: node.currentTerm}
+}
+
+func (node *Node) startElection() {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	node.resetElectionDeadline()
+}
+
+func (node *Node) sendHeartbeats() {}
+
+func (node *Node) applyCommitted() {}
+
+func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
+	return -1, -1, false
+}
