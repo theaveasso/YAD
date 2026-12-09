@@ -131,6 +131,7 @@ flowchart LR
     M6 --> M7["M7<br/>Partitioning"]
     M7 --> M8["M8<br/>MVCC + SI"]
     M8 --> M9["M9+<br/>open backlog"]
+    M9 -.-> APP["Phase 2<br/>real application<br/>on YAD"]
 ```
 
 | # | Milestone | DDIA | Demo / post |
@@ -149,6 +150,18 @@ flowchart LR
 Ordering rationale: infra (M4–M6) lands right after single-group Raft works, so
 the visible "it survives chaos" story arrives early, and later features
 (partitioning, transactions) are developed against the real deploy setup.
+
+## Phase 2 (later, if time allows): a real application on YAD
+
+Once the core is solid, build a real application that uses YAD as its
+storage, so the system is exercised by real traffic patterns instead of only
+tests. Not designed yet: the app idea, scope and stack get their own design
+doc when Phase 2 starts. Direction only:
+
+- The app should lean on YAD's distinctive features (transactions, CDC stream,
+  range scans, surviving node failure), not just `Get`/`Put`.
+- Its workload should surface real problems (hot keys, skew, read/write ratios)
+  that feed back into YAD improvements.
 
 ## Testing strategy
 
