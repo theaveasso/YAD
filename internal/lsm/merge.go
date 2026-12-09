@@ -34,7 +34,7 @@ func (h mergeHeap) Less(left, right int) bool {
 	return h[left].sourceIndex < h[right].sourceIndex // same key: newer first
 }
 func (h mergeHeap) Swap(left, right int) { h[left], h[right] = h[right], h[left] }
-func (h *mergeHeap) Push(item any)        { *h = append(*h, item.(heapItem)) }
+func (h *mergeHeap) Push(item any)       { *h = append(*h, item.(heapItem)) }
 func (h *mergeHeap) Pop() any {
 	old := *h
 	last := old[len(old)-1]
