@@ -184,8 +184,46 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 
 func (node *Node) startElection() {
 	node.mu.Lock()
-	defer node.mu.Unlock()
+	node.role = Candidate
+	node.currentTerm++
+	node.votedFor = node.config.ID
 	node.resetElectionDeadline()
+	electionTerm := node.currentTerm
+	lastIndex, lastTerm := node.lastLogIndexAndTerm()
+	args := RequestVoteArgs{Term: electionTerm, CandidateID: node.config.ID, LastLogIndex: lastIndex, LastLogTerm: lastTerm}
+	peers := node.otherPeers()
+	node.mu.Unlock()
+
+	votesReceived := 1
+
+	for _, peerID := range peers {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+
+			reply, err := node.transport.RequestVote(ctx, peerID, args)
+			if err != nil {
+				return
+			}
+
+			node.mu.Lock()
+			defer node.mu.Unlock()
+
+			if reply.Term > node.currentTerm {
+				node.becomeFollower(reply.Term)
+				return
+			}
+			if node.role != Candidate || node.currentTerm != electionTerm || !reply.VoteGranted {
+				return
+			}
+
+			votesReceived++
+			if votesReceived == node.majority() {
+				node.becomeLeader()
+			}
+		}()
+	}
+
 }
 
 func (node *Node) becomeLeader() {
