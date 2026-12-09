@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 )
@@ -278,32 +279,57 @@ func (node *Node) sendHeartbeats() {
 		node.mu.Unlock()
 		return
 	}
-	lastIndex, lastTerm := node.lastLogIndexAndTerm()
-	args := AppendEntriesArgs{
-		Term:         node.currentTerm,
-		LeaderID:     node.config.ID,
-		PrevLogIndex: lastIndex,
-		PrevLogTerm:  lastTerm,
-		LeaderCommit: node.commitIndex,
-	}
 	peers := node.otherPeers()
 	node.mu.Unlock()
 
 	for _, peerID := range peers {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*2)
-			defer cancel()
-			reply, err := node.transport.AppendEntries(ctx, peerID, args)
-			if err != nil {
-				return
-			}
-			node.mu.Lock()
-			defer node.mu.Unlock()
-			if reply.Term > node.currentTerm {
-				node.becomeFollower(reply.Term)
-			}
-		}()
+		go node.replicateTo(peerID)
 	}
+}
+
+func (node *Node) replicateTo(peerID int) {
+	for {
+		node.mu.Lock()
+		if node.role != Leader {
+			node.mu.Unlock()
+			return
+		}
+		nextIndex := max(1, min(node.nextIndex[peerID], len(node.log)))
+		args := AppendEntriesArgs{
+			Term:         node.currentTerm,
+			LeaderID:     node.config.ID,
+			PrevLogIndex: nextIndex - 1,
+			PrevLogTerm:  node.log[nextIndex-1].Term,
+			Entries:      slices.Clone(node.log[nextIndex:]),
+			LeaderCommit: node.commitIndex,
+		}
+		node.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*2)
+		reply, err := node.transport.AppendEntries(ctx, peerID, args)
+		cancel()
+		if err != nil {
+			return
+		}
+
+		node.mu.Lock()
+		node.handleAppendEntriesReply(peerID, args, reply)
+		retry := !reply.Success && node.role == Leader && node.currentTerm == args.Term && node.nextIndex[peerID] < nextIndex
+		node.mu.Unlock()
+		if !retry {
+			return
+		}
+	}
+}
+
+func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, reply AppendEntriesReply) {
+	if reply.Term > node.currentTerm {
+		node.becomeFollower(reply.Term)
+		return
+	}
+}
+
+func (node *Node) advanceCommitIndex() {
 }
 
 func (node *Node) applyCommitted() {
@@ -321,5 +347,12 @@ func (node *Node) applyCommitted() {
 }
 
 func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
-	return -1, -1, false
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if node.role != Leader {
+		return -1, node.currentTerm, false
+	}
+	node.log = append(node.log, LogEntry{Term: node.currentTerm, Command: command})
+	node.lastHeartbeatSent = time.Time{}
+	return len(node.log) - 1, node.currentTerm, true
 }
