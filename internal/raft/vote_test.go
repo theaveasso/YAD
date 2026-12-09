@@ -88,3 +88,11 @@ func TestRequestVoteResetsTimerOnlyWhenGranted(t *testing.T) {
 		t.Fatal("election deadline did not move on a granted vote")
 	}
 }
+
+func TestRequestVoteNewerLastTermWinsEvenIfShorter(t *testing.T) {
+	node := newUnstartedNode(0, threePeers, 1, 1, 1)
+	node.currentTerm = 3
+	if reply := node.HandleRequestVote(requestVote(4, 1, 2, 3)); !reply.VoteGranted {
+		t.Fatal("refused a candidate whose last log term (3) is newer than ours (1) because its log is shorter: the last term must decide first")
+	}
+}
