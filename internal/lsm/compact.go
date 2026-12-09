@@ -10,6 +10,11 @@ func (db *DB) maybeCompact() error {
 		return nil
 	}
 
+	expectedKeys := 0 // sizes the new table's bloom filter
+	for _, table := range db.tables {
+		expectedKeys += table.maxEntries()
+	}
+
 	var sources []Iterator
 	for _, table := range db.tables {
 		sources = append(sources, table.Iter())
@@ -18,7 +23,7 @@ func (db *DB) maybeCompact() error {
 	merged := dropTombstonesIterator{NewMergeIterator(sources)}
 
 	newName := fmt.Sprintf("%06d.sst", db.nextFileNumber)
-	if _, err := WriteSSTable(db.path(newName), merged, 1024*len(db.tables)); err != nil {
+	if _, err := WriteSSTable(db.path(newName), merged, expectedKeys); err != nil {
 		return err
 	}
 	newTable, err := OpenSSTable(db.path(newName))

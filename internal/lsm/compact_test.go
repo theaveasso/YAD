@@ -107,3 +107,23 @@ func TestCompactionSurvivesReopen(t *testing.T) {
 		t.Fatalf("%d .sst files, %d tables after reopen", len(files), len(db.tables))
 	}
 }
+
+// Review finding: the compacted table's bloom filter must be sized for the
+// keys it actually holds, or it fills up and says "maybe" to everything.
+func TestCompactionBloomFilterStaysUseful(t *testing.T) {
+	db := openTestDB(t, t.TempDir(), Options{MemtableBytes: 16 << 10, L0CompactionTrigger: 4, SyncWrites: false})
+	defer db.Close()
+	for number := range 20000 {
+		db.Put([]byte(fmt.Sprintf("key%06d", number)), []byte("v"))
+	}
+	oldest := db.tables[len(db.tables)-1] // the big compacted table
+	falsePositives := 0
+	for number := range 2000 {
+		if oldest.bloom.MayContain([]byte(fmt.Sprintf("missing%06d", number))) {
+			falsePositives++
+		}
+	}
+	if falsePositives > 100 { // 5%; the target is 1%
+		t.Fatalf("compacted table bloom: %d/2000 false positives, want <= 100 (filter undersized)", falsePositives)
+	}
+}
