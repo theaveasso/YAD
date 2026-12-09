@@ -8,8 +8,6 @@ Status: living document. Updated as the project grows.
 
 ## Intent and why
 
-- **Who it's for:** recruiters and hiring managers for backend roles that want
-  distributed-systems and infra knowledge.
 - **What it must prove:** the author understands replication, partitioning,
   consensus, transactions and failure handling *from the inside*, and can
   deploy and operate what they build.
