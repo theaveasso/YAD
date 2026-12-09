@@ -1,6 +1,5 @@
 x-node: &node
   build: .
-  image: yad:dev
   restart: "no"
 
 services:
