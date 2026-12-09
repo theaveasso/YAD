@@ -39,17 +39,6 @@ func (s *Skiplist) randomLevel() int {
 	return level
 }
 
-// TODO(you) — Task 5, Step 3. Steps:
-//  1. Search, top level down. Keep update[level] = the last node whose key is
-//     < entry.Key at that level (start each level from where the level above stopped).
-//  2. candidate := update[0].next[0]. If candidate != nil and its key equals
-//     entry.Key → replace candidate.entry, fix sizeBytes, return.
-//  3. Otherwise: newLevel := s.randomLevel(). If newLevel > s.height, the new
-//     levels' update[] entries are s.head; then raise s.height.
-//  4. Build the node (next has newLevel slots) and, for each level < newLevel,
-//     splice it in: node.next[level] = update[level].next[level];
-//     update[level].next[level] = node.
-//  5. length++ and sizeBytes += len(key) + len(value).
 func (s *Skiplist) Set(entry Entry) {
 	var update [maxLevel]*skiplistNode
 	node := s.head
