@@ -24,7 +24,6 @@ func testOptions(memtableBytes int) Options {
 	return Options{MemtableBytes: memtableBytes, L0CompactionTrigger: 1000, SyncWrites: false}
 }
 
-// forceFlush flushes the memtable now, whatever its size.
 func (db *DB) forceFlush(t *testing.T) {
 	t.Helper()
 	db.mu.Lock()
@@ -78,7 +77,6 @@ func TestDBFlushThenGet(t *testing.T) {
 	}
 }
 
-// Review Focus #5: the same key in three different tables.
 func TestDBOverwriteAcrossFlushes(t *testing.T) {
 	db := openTestDB(t, t.TempDir(), testOptions(1<<20))
 	defer db.Close()
@@ -98,7 +96,6 @@ func TestDBOverwriteAcrossFlushes(t *testing.T) {
 	}
 }
 
-// Review Focus #2 (first half): a newer tombstone hides an older table's value.
 func TestDBDeleteShadowsFlushed(t *testing.T) {
 	db := openTestDB(t, t.TempDir(), testOptions(1<<20))
 	defer db.Close()
@@ -114,8 +111,6 @@ func TestDBDeleteShadowsFlushed(t *testing.T) {
 	}
 }
 
-// Review Focus #1: a crash leaves a torn WAL tail; reopen must recover and
-// later writes must survive the next reopen.
 func TestDBTornWALOnOpen(t *testing.T) {
 	directory := t.TempDir()
 	db := openTestDB(t, directory, testOptions(1<<20))

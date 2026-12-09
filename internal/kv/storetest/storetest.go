@@ -1,4 +1,3 @@
-// Package storetest is a conformance suite that every kv.Store must pass.
 package storetest
 
 import (
@@ -9,8 +8,6 @@ import (
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
-// Run checks the in-memory contract of kv.Store. open must return a fresh,
-// empty store for each call.
 func Run(t *testing.T, open func(t *testing.T) kv.Store) {
 	t.Helper()
 	fresh := func(t *testing.T) kv.Store {
@@ -101,8 +98,6 @@ func Run(t *testing.T, open func(t *testing.T) kv.Store) {
 	})
 }
 
-// RunPersistent checks that data survives Close and reopen. open must
-// open (or create) a store in dir.
 func RunPersistent(t *testing.T, open func(t *testing.T, dir string) kv.Store) {
 	t.Helper()
 

@@ -12,7 +12,6 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite testdata golden files")
 
-// testEntries returns count sorted entries; every 7th is a tombstone.
 func testEntries(count int) []Entry {
 	entries := make([]Entry, count)
 	for number := range count {
@@ -71,7 +70,6 @@ func TestSSTableGet(t *testing.T) {
 		}
 	}
 
-	// before the first key, between two keys, after the last key
 	for _, missingKey := range []string{"a", "key0500x", "zzz"} {
 		if _, ok, err := table.Get([]byte(missingKey)); ok || err != nil {
 			t.Fatalf("Get(%q) = ok %v, err %v; want not found, nil", missingKey, ok, err)
@@ -128,8 +126,6 @@ func TestSSTableFutureVersion(t *testing.T) {
 	}
 }
 
-// The golden file pins format v1 forever: if a code change can no longer
-// read it, that change broke compatibility with every v1 table on disk.
 var goldenEntries = []Entry{
 	putEntry("apple", "red"),
 	deleteEntry("banana"),

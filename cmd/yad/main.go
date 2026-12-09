@@ -1,10 +1,3 @@
-// Command yad is an interactive shell for a YAD storage engine.
-//
-//	yad --engine mem
-//	> put user:1 alice
-//	> get user:1
-//	> scan user: user;
-//	> stats
 package main
 
 import (

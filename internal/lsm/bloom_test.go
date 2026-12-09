@@ -7,7 +7,6 @@ import (
 
 func TestBloomSizing(t *testing.T) {
 	filter := NewBloom(10000, 0.01)
-	// m = ceil(-10000 * ln(0.01) / ln(2)^2) = 95851, k = round(95851/10000 * ln 2) = 7
 	if filter.bitCount != 95851 || filter.hashCount != 7 {
 		t.Fatalf("NewBloom(10000, 0.01): bitCount=%d hashCount=%d, want 95851 and 7",
 			filter.bitCount, filter.hashCount)

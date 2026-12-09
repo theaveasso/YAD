@@ -1,9 +1,3 @@
-// Package bench compares the naive append-only log with the LSM engine.
-//
-//	go test -bench . -benchmem ./internal/bench/
-//
-// Both run with fsync OFF, so this measures data structures, not the disk's
-// fsync speed. The LSM uses a 64 KiB memtable so most keys live in SSTables.
 package bench
 
 import (

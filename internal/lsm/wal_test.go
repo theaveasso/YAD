@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// writeTestWAL appends count records: even numbers are puts, odd are deletes.
-// Keys and values are fixed width, so every record has the same size.
 func writeTestWAL(t *testing.T, path string, count int) []Entry {
 	t.Helper()
 	wal, err := OpenWAL(path, false)
@@ -81,7 +79,6 @@ func TestWALTornTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a crash mid-write: chop the last 5 bytes off record 10.
 	if err := os.Truncate(path, info.Size()-5); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +92,6 @@ func TestWALTornHeader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a crash after only 3 bytes of the 11th record's header.
 	if _, err := file.Write([]byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
@@ -110,8 +106,6 @@ func TestWALCorruptChecksum(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Record 10 (index 9) is a delete with key "key009" — the last byte
-	// of the file is the last byte of that key. Flip it.
 	contents[len(contents)-1] ^= 0xFF
 	if err := os.WriteFile(path, contents, 0o644); err != nil {
 		t.Fatal(err)
@@ -119,8 +113,6 @@ func TestWALCorruptChecksum(t *testing.T) {
 	assertSameEntries(t, replayAll(t, path), written[:9])
 }
 
-// halfWriteFile writes only half of the first Write and returns an error
-// (like a full disk), then behaves normally.
 type halfWriteFile struct {
 	*os.File
 	failedOnce bool
@@ -135,9 +127,6 @@ func (file *halfWriteFile) Write(data []byte) (int, error) {
 	return file.File.Write(data)
 }
 
-// Review finding: after a partial write, later "successful" appends sit
-// behind a torn record and are silently lost on replay. Once an append
-// fails, every later append must fail too.
 func TestWALFailedAppendPoisonsLaterAppends(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	wal, err := OpenWAL(path, false)

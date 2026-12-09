@@ -10,13 +10,6 @@ import (
 	"testing"
 )
 
-// TestCrashRecovery kills a writer process for real (no clean shutdown,
-// like kill -9 or a power cut) and checks that every acknowledged write
-// survived.
-//
-// The test binary runs itself as the child: with YAD_CRASH_CHILD=1 it
-// becomes the writer. The child prints "acked N" only after Put(N)
-// returned, so every printed N is a promise the database made.
 func TestCrashRecovery(t *testing.T) {
 	if os.Getenv("YAD_CRASH_CHILD") == "1" {
 		runCrashChild(os.Getenv("YAD_CRASH_DIR"))
@@ -39,27 +32,34 @@ func TestCrashRecovery(t *testing.T) {
 	for lineScanner.Scan() {
 		if number, found := strings.CutPrefix(lineScanner.Text(), "acked "); found {
 			lastAcked, _ = strconv.Atoi(number)
-			if lastAcked >= 500 {
+			if lastAcked >= crashAckTarget {
 				break
 			}
 		}
 	}
 	child.Process.Kill() // no Close, no flush: the process just stops
 	child.Wait()
-	if lastAcked < 500 {
+	if lastAcked < crashAckTarget {
 		t.Fatalf("child stopped early at %d acknowledged writes", lastAcked)
 	}
 
-	db := openTestDB(t, directory, Options{MemtableBytes: 64 << 10, SyncWrites: true})
+	db := openTestDB(t, directory, crashOptions)
 	defer db.Close()
+	if db.nextFileNumber < 10 {
+		t.Fatalf("only %d tables were ever written: the kill never overlapped flush/compaction", db.nextFileNumber-1)
+	}
 	for number := 0; number <= lastAcked; number++ {
 		mustGet(t, db, fmt.Sprintf("k%06d", number), fmt.Sprintf("v%06d", number))
 	}
 	t.Logf("killed after %d acknowledged writes; all %d recovered", lastAcked+1, lastAcked+1)
 }
 
+var crashOptions = Options{MemtableBytes: 512, L0CompactionTrigger: 4, SyncWrites: false}
+
+const crashAckTarget = 3000
+
 func runCrashChild(directory string) {
-	db, err := Open(directory, Options{MemtableBytes: 64 << 10, SyncWrites: true})
+	db, err := Open(directory, crashOptions)
 	if err != nil {
 		fmt.Println("open failed:", err)
 		os.Exit(1)

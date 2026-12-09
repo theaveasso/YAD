@@ -1,4 +1,3 @@
-// Package kv defines the storage interface every YAD engine implements.
 package kv
 
 import "errors"

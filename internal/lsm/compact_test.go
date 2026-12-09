@@ -35,8 +35,6 @@ func TestCompactionReducesTables(t *testing.T) {
 	}
 }
 
-// Review Focus #2: after compaction, a deleted key must not come back, and
-// its tombstone must be physically gone.
 func TestCompactionDropsTombstones(t *testing.T) {
 	db := openTestDB(t, t.TempDir(), compactionOptions())
 	defer db.Close()
@@ -66,7 +64,6 @@ func TestCompactionDropsTombstones(t *testing.T) {
 	}
 }
 
-// If every key was deleted, compaction writes an empty table. It must still open.
 func TestCompactionAllDeleted(t *testing.T) {
 	directory := t.TempDir()
 	db := openTestDB(t, directory, compactionOptions())
@@ -108,8 +105,6 @@ func TestCompactionSurvivesReopen(t *testing.T) {
 	}
 }
 
-// Review finding: the compacted table's bloom filter must be sized for the
-// keys it actually holds, or it fills up and says "maybe" to everything.
 func TestCompactionBloomFilterStaysUseful(t *testing.T) {
 	db := openTestDB(t, t.TempDir(), Options{MemtableBytes: 16 << 10, L0CompactionTrigger: 4, SyncWrites: false})
 	defer db.Close()

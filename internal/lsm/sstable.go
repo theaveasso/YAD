@@ -257,8 +257,6 @@ func (t *SSTable) Iter() Iterator {
 	return &sstableIterator{reader: t.readerAt(0)}
 }
 
-// maxEntries is an upper bound on the entries in this table: one index
-// entry per sstableIndexStride entries (the last block may be partial).
 func (t *SSTable) maxEntries() int { return len(t.index) * sstableIndexStride }
 
 func (t *SSTable) Close() error { return t.file.Close() }

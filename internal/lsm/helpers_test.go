@@ -1,6 +1,5 @@
 package lsm
 
-// sliceIterator is an Iterator over a fixed slice, for tests.
 type sliceIterator struct {
 	entries  []Entry
 	position int
@@ -20,7 +19,6 @@ func (iterator *sliceIterator) Close() error { return nil }
 
 func deleteEntry(key string) Entry { return Entry{Key: []byte(key), Kind: KindDelete} }
 
-// collect drains an iterator into a slice.
 func collect(iterator Iterator) ([]Entry, error) {
 	var entries []Entry
 	for iterator.Next() {
