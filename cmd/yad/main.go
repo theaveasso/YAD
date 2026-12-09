@@ -22,6 +22,8 @@ import (
 	"github.com/theaveasso/YAD/internal/metrics"
 )
 
+var errUsage = errors.New("usage")
+
 const usage = `commands:
   put <key> <value>     set a key
   get <key>             read a key
@@ -104,8 +106,6 @@ func runShell(store kv.Store, input io.Reader, output io.Writer) {
 		fmt.Fprintf(output, "%s  (%v)\n", result, elapsed)
 	}
 }
-
-var errUsage = errors.New("usage")
 
 func runCommand(store kv.Store, command string, args []string) (string, error) {
 	switch {
