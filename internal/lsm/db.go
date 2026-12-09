@@ -176,7 +176,7 @@ func (db *DB) flushLocked() error {
 		return err
 	}
 	db.memtable = NewSkiplist(time.Now().UnixNano())
-	return nil
+	return db.maybeCompact()
 }
 
 func (db *DB) write(entry Entry) error {
