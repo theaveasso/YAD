@@ -52,6 +52,20 @@ func NewNode(config Config, transport Transport, applyCh chan<- ApplyMsg) *Node 
 
 func (node *Node) Start() {
 	go node.run()
+	go node.runApplier()
+}
+
+func (node *Node) runApplier() {
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-node.stopCh:
+			return
+		case <-ticker.C:
+			node.applyCommitted()
+		}
+	}
 }
 
 func (node *Node) Stop() {
@@ -102,7 +116,6 @@ func (node *Node) tick() {
 	if electionDue {
 		node.startElection()
 	}
-	node.applyCommitted()
 }
 
 func (node *Node) becomeFollower(term int) {
