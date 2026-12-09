@@ -182,7 +182,7 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 
 	lastIndex, lastTerm := node.lastLogIndexAndTerm()
 	upToDate := false
-	if (args.LastLogTerm > lastTerm || args.LastLogTerm == lastTerm) && args.LastLogIndex >= lastIndex {
+	if args.LastLogTerm > lastTerm || (args.LastLogTerm == lastTerm && args.LastLogIndex >= lastIndex) {
 		upToDate = true
 	}
 
