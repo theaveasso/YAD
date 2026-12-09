@@ -174,11 +174,34 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+
 	if args.Term < node.currentTerm {
 		return AppendEntriesReply{Term: node.currentTerm}
 	}
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
+
+	lastIndex, _ := node.lastLogIndexAndTerm()
+	if args.PrevLogIndex > lastIndex || node.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+		return AppendEntriesReply{Term: node.currentTerm}
+	}
+
+	for offset, entry := range args.Entries {
+		pageIndex := args.PrevLogIndex + 1 + offset
+		if pageIndex <= len(node.log)-1 {
+			if node.log[pageIndex].Term == entry.Term {
+				continue
+			}
+			node.log = node.log[:pageIndex]
+		}
+		node.log = append(node.log, entry)
+	}
+
+	lastNewIndex := args.PrevLogIndex + len(args.Entries)
+	if args.LeaderCommit > node.commitIndex {
+		node.commitIndex = min(args.LeaderCommit, lastNewIndex)
+	}
+
 	return AppendEntriesReply{Term: node.currentTerm, Success: true}
 }
 
