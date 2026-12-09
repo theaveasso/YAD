@@ -14,6 +14,7 @@ type Bloom struct {
 }
 
 func NewBloom(expectedKeys int, falsePositiveRate float64) *Bloom {
+	expectedKeys = max(expectedKeys, 1)
 	bitCount := math.Ceil(-float64(expectedKeys) * math.Log(falsePositiveRate) / (math.Ln2 * math.Ln2))
 	hashCount := math.Round(bitCount / float64(expectedKeys) * math.Ln2)
 	return &Bloom{bits: make([]byte, (int(bitCount)+7)/8), bitCount: uint32(bitCount), hashCount: uint8(hashCount)}

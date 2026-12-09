@@ -11,27 +11,6 @@ import (
 	"sort"
 )
 
-// An SSTable ("Sorted String Table") is an immutable file of entries sorted
-// by key. The memtable is flushed into one; compaction merges several into one.
-//
-// File layout, version 1 (DDIA Ch 4: the format carries a version, so future
-// code can still read old files, and old code refuses new ones safely):
-//
-//	┌─────────────┐
-//	│ data        │ entry*   entry = kind u8 | keyLength uvarint | valueLength uvarint | key | value
-//	├─────────────┤
-//	│ index       │ every 16th entry (incl. the first): keyLength uvarint | key | dataOffset u64
-//	├─────────────┤
-//	│ bloom       │ Bloom.MarshalBinary()
-//	├─────────────┤
-//	│ footer (40) │ indexOffset u64 | indexLength u64 | bloomOffset u64 | bloomLength u64 |
-//	│             │ version u16 | magic "YADSST"
-//	└─────────────┘
-//
-// The index is "sparse": it doesn't list every key, only every 16th. To find
-// a key, binary-search the index for the closest key <= target, jump to its
-// offset, and scan forward at most 16 entries.
-
 var (
 	ErrBadMagic           = errors.New("sstable: bad magic (not a YAD SSTable)")
 	ErrUnsupportedVersion = errors.New("sstable: unsupported version")
@@ -49,20 +28,14 @@ type indexEntry struct {
 	offset uint64 // where this entry starts in the data section
 }
 
-// SSTable is an open, read-only table. Footer, index and bloom filter are
-// kept in memory; data entries are read from disk on demand.
 type SSTable struct {
 	path       string
 	file       *os.File
-	dataLength int64 // the data section is [0, dataLength)
+	dataLength int64
 	index      []indexEntry
 	bloom      *Bloom
 }
 
-// WriteSSTable writes every entry from iterator (already sorted, no duplicate
-// keys) to a new table at path. It writes path+".tmp", fsyncs, then renames,
-// so a crash never leaves a half-written table under the real name.
-// Returns the number of entries written.
 func WriteSSTable(path string, iterator Iterator, expectedKeys int) (int, error) {
 	temporaryPath := path + ".tmp"
 	file, err := os.Create(temporaryPath)
@@ -149,12 +122,10 @@ func encodeDataEntry(entry Entry) []byte {
 	return append(encoded, entry.Value...)
 }
 
-// decodeDataEntry reads one data entry. Returns io.EOF at a clean end.
-// Key and value are fresh slices.
 func decodeDataEntry(reader *bufio.Reader) (Entry, error) {
 	kind, err := reader.ReadByte()
 	if err != nil {
-		return Entry{}, err // io.EOF at the end of the data section
+		return Entry{}, err
 	}
 	keyLength, err := binary.ReadUvarint(reader)
 	if err != nil {
@@ -171,7 +142,6 @@ func decodeDataEntry(reader *bufio.Reader) (Entry, error) {
 	return Entry{Kind: Kind(kind), Key: body[:keyLength], Value: body[keyLength:]}, nil
 }
 
-// OpenSSTable opens a table and loads its footer, index and bloom filter.
 func OpenSSTable(path string) (*SSTable, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -245,15 +215,11 @@ func decodeIndex(indexBytes []byte) ([]indexEntry, error) {
 	return index, nil
 }
 
-// readerAt returns a buffered reader over the data section starting at offset.
 func (t *SSTable) readerAt(offset int64) *bufio.Reader {
 	return bufio.NewReader(io.NewSectionReader(t.file, offset, t.dataLength-offset))
 }
 
-// Get looks up key. Tombstones are returned with ok = true (Kind = KindDelete).
-//
 // TODO(you) — Task 8, Step 3:
-//  1. Bloom: if !t.bloom.MayContain(key) → return Entry{}, false, nil.
 //  2. Binary search: sort.Search(len(t.index), func(i int) bool { ... })
 //     finds the FIRST index entry whose key is > target. The block that
 //     could hold the key starts one before that. If that's -1 (target is
@@ -265,16 +231,43 @@ func (t *SSTable) readerAt(offset int64) *bufio.Reader {
 //     - key equal   → return entry, true, nil
 //     - key greater → not found (sorted, so it can't be further on)
 func (t *SSTable) Get(key []byte) (Entry, bool, error) {
-	_ = sort.Search // remove once you use sort.Search
-	return Entry{}, false, errors.New("sstable: Get TODO — your turn (Task 8, Step 3)")
+	if !t.bloom.MayContain(key) {
+		return Entry{}, false, nil
+	}
+
+	firstGreater := sort.Search(len(t.index), func(position int) bool {
+		return bytes.Compare(t.index[position].key, key) > 0
+	})
+	block := firstGreater - 1
+	if block < 0 {
+		return Entry{}, false, nil
+	}
+
+	reader := t.readerAt(int64(t.index[block].offset))
+	for range sstableIndexStride {
+		entry, err := decodeDataEntry(reader)
+		if errors.Is(err, io.EOF) {
+			return Entry{}, false, nil
+		}
+		if err != nil {
+			return Entry{}, false, err
+		}
+
+		comparision := bytes.Compare(entry.Key, key)
+		if comparision == 0 {
+			return entry, true, nil
+		}
+		if comparision > 0 {
+			return Entry{}, false, nil
+		}
+	}
+	return Entry{}, false, nil
 }
 
-// Iter walks every entry in key order.
 func (t *SSTable) Iter() Iterator {
 	return &sstableIterator{reader: t.readerAt(0)}
 }
 
-// Close closes the underlying file.
 func (t *SSTable) Close() error { return t.file.Close() }
 
 type sstableIterator struct {
