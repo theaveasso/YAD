@@ -219,17 +219,6 @@ func (t *SSTable) readerAt(offset int64) *bufio.Reader {
 	return bufio.NewReader(io.NewSectionReader(t.file, offset, t.dataLength-offset))
 }
 
-// TODO(you) — Task 8, Step 3:
-//  2. Binary search: sort.Search(len(t.index), func(i int) bool { ... })
-//     finds the FIRST index entry whose key is > target. The block that
-//     could hold the key starts one before that. If that's -1 (target is
-//     before the first key, or the table is empty) → not found.
-//  3. reader := t.readerAt(int64(t.index[block].offset))
-//  4. Decode up to sstableIndexStride entries with decodeDataEntry(reader):
-//     - io.EOF      → not found (ran off the end of the data)
-//     - other error → return it
-//     - key equal   → return entry, true, nil
-//     - key greater → not found (sorted, so it can't be further on)
 func (t *SSTable) Get(key []byte) (Entry, bool, error) {
 	if !t.bloom.MayContain(key) {
 		return Entry{}, false, nil
