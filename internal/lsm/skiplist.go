@@ -5,17 +5,6 @@ import (
 	"math/rand/v2"
 )
 
-// A skiplist is a sorted linked list with "express lanes".
-//
-//	level 3: head ─────────────────────────► 40 ──────────► nil
-//	level 2: head ──────────► 20 ──────────► 40 ──────────► nil
-//	level 1: head ──► 10 ───► 20 ───► 30 ──► 40 ───► 50 ──► nil
-//	level 0: head ──► 10 ───► 20 ───► 30 ──► 40 ───► 50 ──► nil  (every node)
-//
-// Search starts at the top level, moves right while the next key is smaller,
-// and drops down a level when it would overshoot. Expected cost: O(log n).
-// Level 0 is a plain sorted list, which is why iteration is trivial.
-
 const (
 	maxLevel         = 12   // supports ~4^12 ≈ 16M entries comfortably
 	levelProbability = 0.25 // chance a node also appears one level higher
@@ -23,11 +12,9 @@ const (
 
 type skiplistNode struct {
 	entry Entry
-	next  []*skiplistNode // next[level] = following node at that level
+	next  []*skiplistNode
 }
 
-// Skiplist is the memtable: a sorted in-memory map from key to Entry.
-// It is not safe for concurrent use; the DB's mutex guards it.
 type Skiplist struct {
 	head      *skiplistNode // sentinel; holds no entry, has maxLevel next pointers
 	height    int           // number of levels currently in use (1..maxLevel)
@@ -36,7 +23,6 @@ type Skiplist struct {
 	random    *rand.Rand
 }
 
-// NewSkiplist returns an empty skiplist. The seed makes tests repeatable.
 func NewSkiplist(seed int64) *Skiplist {
 	return &Skiplist{
 		head:   &skiplistNode{next: make([]*skiplistNode, maxLevel)},
@@ -45,8 +31,6 @@ func NewSkiplist(seed int64) *Skiplist {
 	}
 }
 
-// randomLevel returns how many levels a new node spans: 1 with probability
-// 0.75, 2 with 0.1875, 3 with ~0.047, ... capped at maxLevel.
 func (s *Skiplist) randomLevel() int {
 	level := 1
 	for level < maxLevel && s.random.Float64() < levelProbability {
@@ -55,9 +39,6 @@ func (s *Skiplist) randomLevel() int {
 	return level
 }
 
-// Set inserts entry, or replaces the existing entry with the same key.
-// It stores copies of entry.Key and entry.Value (the caller may reuse them).
-//
 // TODO(you) — Task 5, Step 3. Steps:
 //  1. Search, top level down. Keep update[level] = the last node whose key is
 //     < entry.Key at that level (start each level from where the level above stopped).
@@ -70,26 +51,64 @@ func (s *Skiplist) randomLevel() int {
 //     update[level].next[level] = node.
 //  5. length++ and sizeBytes += len(key) + len(value).
 func (s *Skiplist) Set(entry Entry) {
-	_ = bytes.Compare // remove once you use bytes.Compare / bytes.Equal
+	var update [maxLevel]*skiplistNode
+	node := s.head
+	for level := s.height - 1; level >= 0; level-- {
+		for node.next[level] != nil && bytes.Compare(node.next[level].entry.Key, entry.Key) < 0 {
+			node = node.next[level]
+		}
+		update[level] = node
+	}
+
+	candidate := update[0].next[0]
+	if candidate != nil && bytes.Equal(candidate.entry.Key, entry.Key) {
+		s.sizeBytes -= len(candidate.entry.Value)
+		candidate.entry.Value = bytes.Clone(entry.Value)
+		candidate.entry.Kind = entry.Kind
+		s.sizeBytes += len(candidate.entry.Value)
+		return
+	}
+
+	newLevel := s.randomLevel()
+	if newLevel > s.height {
+		for level := s.height; level < newLevel; level++ {
+			update[level] = s.head
+		}
+		s.height = newLevel
+	}
+
+	newNode := &skiplistNode{
+		entry: Entry{Key: bytes.Clone(entry.Key), Value: bytes.Clone(entry.Value), Kind: entry.Kind},
+		next:  make([]*skiplistNode, newLevel),
+	}
+
+	for level := 0; level < newLevel; level++ {
+		newNode.next[level] = update[level].next[level]
+		update[level].next[level] = newNode
+	}
+	s.length++
+	s.sizeBytes += len(entry.Key) + len(entry.Value)
 }
 
-// Get returns the entry for key. Tombstones are returned too (ok = true,
-// Kind = KindDelete): the caller decides what a delete means.
-//
-// TODO(you) — Task 5, Step 3. Same top-down search as Set, without update[].
-// After the search, check node.next[0]: equal key → found.
 func (s *Skiplist) Get(key []byte) (Entry, bool) {
+	node := s.head
+	for level := s.height - 1; level >= 0; level-- {
+		for node.next[level] != nil && bytes.Compare(node.next[level].entry.Key, key) < 0 {
+			node = node.next[level]
+		}
+	}
+
+	candidate := node.next[0]
+	if candidate != nil && bytes.Equal(candidate.entry.Key, key) {
+		return candidate.entry, true
+	}
 	return Entry{}, false
 }
 
-// Len returns the number of distinct keys.
 func (s *Skiplist) Len() int { return s.length }
 
-// SizeBytes approximates memory use: sum of len(key)+len(value).
-// The DB flushes the memtable to an SSTable when this passes a threshold.
 func (s *Skiplist) SizeBytes() int { return s.sizeBytes }
 
-// Iter walks every entry in ascending key order (level 0 of the list).
 func (s *Skiplist) Iter() Iterator {
 	return &skiplistIterator{nextNode: s.head.next[0]}
 }
