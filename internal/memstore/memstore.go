@@ -1,43 +1,73 @@
-// Package memstore is YAD's M0 engine: an in-memory kv.Store.
-//
-// DDIA Ch 2: the key-value model is the simplest data model; everything
-// later (LSM, Raft, shards) keeps this same interface.
 package memstore
 
 import (
-	"errors"
+	"bytes"
+	"slices"
 	"sync"
 
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
-var errTODO = errors.New("memstore: TODO — your turn (Task 2, Step 3)")
-
-// Store is an in-memory kv.Store guarded by a single mutex.
 type Store struct {
 	mu   sync.Mutex
 	data map[string][]byte
 }
 
-// New returns an empty Store.
 func New() *Store {
 	return &Store{data: make(map[string][]byte)}
 }
 
-// TODO(you): Get returns a COPY of the value, or kv.ErrNotFound.
-func (s *Store) Get(key []byte) ([]byte, error) { return nil, errTODO }
+func (s *Store) Get(key []byte) ([]byte, error) {
+	value, ok := s.data[string(key)]
+	if !ok {
+		return nil, kv.ErrNotFound
+	}
+	return bytes.Clone(value), nil
+}
 
-// TODO(you): Put rejects empty keys with kv.ErrEmptyKey and stores a COPY of value.
-func (s *Store) Put(key, value []byte) error { return errTODO }
+func (s *Store) Put(key, value []byte) error {
+	if len(key) == 0 {
+		return kv.ErrEmptyKey
+	}
 
-// TODO(you): Delete removes key; deleting a missing key returns nil.
-func (s *Store) Delete(key []byte) error { return errTODO }
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-// TODO(you): Scan returns keys in [start, end) ascending; end == nil means unbounded.
-// Hint: collect matching keys, sort them (package "slices" or "sort"), then build []kv.KV.
-func (s *Store) Scan(start, end []byte) ([]kv.KV, error) { return nil, errTODO }
+	s.data[string(key)] = bytes.Clone(value)
+	return nil
+}
 
-// Close is a no-op for the in-memory store.
+func (s *Store) Delete(key []byte) error {
+	delete(s.data, string(key))
+	return nil
+}
+
+func (s *Store) Scan(start, end []byte) ([]kv.KV, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	lo := string(start)
+	hi := string(end)
+	var keys []string
+
+	for key := range s.data {
+		if key < lo {
+			continue
+		}
+		if end != nil && key >= hi {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	out := make([]kv.KV, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, kv.KV{Key: []byte(key), Value: bytes.Clone(s.data[key])})
+	}
+	return out, nil
+}
+
 func (s *Store) Close() error { return nil }
 
 var _ kv.Store = (*Store)(nil)
