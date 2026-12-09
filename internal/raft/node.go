@@ -327,9 +327,37 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 		node.becomeFollower(reply.Term)
 		return
 	}
+
+	if node.role != Leader || node.currentTerm != args.Term {
+		return
+	}
+
+	if reply.Success {
+		matched := args.PrevLogIndex + len(args.Entries)
+		node.matchIndex[peerID] = max(node.matchIndex[peerID], matched)
+		node.nextIndex[peerID] = node.matchIndex[peerID] + 1
+		node.advanceCommitIndex()
+		return
+	}
+	node.nextIndex[peerID] = max(1, node.nextIndex[peerID]-1)
 }
 
 func (node *Node) advanceCommitIndex() {
+	for candidateIndex := len(node.log) - 1; candidateIndex > node.commitIndex; candidateIndex-- {
+		if node.log[candidateIndex].Term != node.currentTerm {
+			return
+		}
+		replicas := 1
+		for _, peerID := range node.otherPeers() {
+			if node.matchIndex[peerID] >= candidateIndex {
+				replicas++
+			}
+		}
+		if replicas >= node.majority() {
+			node.commitIndex = candidateIndex
+			return
+		}
+	}
 }
 
 func (node *Node) applyCommitted() {
