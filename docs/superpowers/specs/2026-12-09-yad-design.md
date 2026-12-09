@@ -25,7 +25,7 @@ Status: living document. Updated as the project grows.
    partitioning, MVCC) — not wrapped libraries.
 3. Correctness is **proven, not claimed**: linearizability checking under
    injected faults.
-4. The whole environment comes up from code: `terraform apply` on a laptop.
+4. The whole environment comes up from code: `tofu apply` on a laptop.
 5. Each milestone produces a **public artifact**: a post, a diagram, a GIF/video,
    benchmark numbers.
 
@@ -41,7 +41,7 @@ Status: living document. Updated as the project grows.
 - Using `hashicorp/raft`, `etcd/raft`, Pebble, BadgerDB, etc. for the parts the
   project claims to build.
 - Long stretches with nothing to show publicly.
-- A repo a recruiter can't run or understand in 5 minutes (README must have a
+- A repo someone can't run or understand in 5 minutes (README must have a
   one-command demo and an architecture diagram).
 
 ## Constraints
@@ -54,39 +54,52 @@ Status: living document. Updated as the project grows.
 
 | Option | Trade-off | Outcome |
 |---|---|---|
-| **Distributed KV store from scratch** | Hardest (Raft ~2 weeks), but covers nearly every DDIA chapter and every infra interview topic | **Chosen** |
-| Kafka-style distributed log | Simpler, good for streaming roles; thin on consensus/transactions | Rejected |
-| Product on top of Postgres/Kafka/CDC/k8s | Fastest to demo; shows *using* distributed systems, not understanding them | Rejected |
+| **Distributed KV store from scratch** | Hardest (Raft ~2 weeks), but covers nearly every DDIA chapter | **Chosen** |
+| Kafka-style distributed log | Simpler; thin on consensus and transactions | Rejected |
+| Product on top of Postgres/Kafka/CDC/k8s | Fastest to demo; shows *using* distributed systems, not building them | Rejected |
 
-Infra choices made in conversation:
+Infra choices:
 
 - **kind** (Kubernetes in Docker) for the cluster — local, free, multi-node.
 - **Floci** (open-source local AWS emulator, `localhost:4566`) for AWS services.
   Chosen over LocalStack. EKS emulation is not assumed; Kubernetes runs in kind.
-- **Terraform** with the AWS provider pointed at Floci. Switching to real AWS =
+- **OpenTofu** with the AWS provider pointed at Floci. Switching to real AWS =
   changing the endpoint config.
-- Flux/GitOps was considered and **dropped** (a misunderstanding of "Floci").
 
 ## Architecture
 
-```
-              client CLI / HTTP-gRPC API
-                         │
-          ┌──────────────┼──────────────┐
-          ▼              ▼              ▼
-      ┌────────┐     ┌────────┐     ┌────────┐      one Raft group
-      │ node 1 │◄───►│ node 2 │◄───►│ node 3 │      per shard (later:
-      │ Raft   │     │ Raft   │     │ Raft   │      many shards)
-      │ MVCC   │     │ MVCC   │     │ MVCC   │
-      │ LSM    │     │ LSM    │     │ LSM    │
-      └───┬────┘     └───┬────┘     └───┬────┘
-          └──── snapshots / SSTables ───┘
-                         ▼
-               S3 (Floci, localhost:4566)
+```mermaid
+flowchart TB
+    client["Client CLI / gRPC API"]
 
-  kind cluster ── StatefulSet for nodes, Prometheus + Grafana, Chaos Mesh
-  Terraform ───── creates kind cluster, S3 buckets, IAM, Helm releases;
-                  Terraform state stored in S3 (Floci)
+    subgraph kind["kind cluster"]
+        direction TB
+        subgraph shard["Raft group (one per shard; many shards from M7)"]
+            direction LR
+            n1["node 1<br/>Raft · MVCC · LSM"]
+            n2["node 2<br/>Raft · MVCC · LSM"]
+            n3["node 3<br/>Raft · MVCC · LSM"]
+            n1 <--> n2
+            n2 <--> n3
+            n1 <--> n3
+        end
+        obs["Prometheus + Grafana"]
+        chaos["Chaos Mesh"]
+    end
+
+    s3[("S3 on Floci<br/>localhost:4566")]
+    tofu["OpenTofu"]
+
+    client --> n1
+    client --> n2
+    client --> n3
+    n1 -- "snapshots / SSTables" --> s3
+    n2 -- "snapshots / SSTables" --> s3
+    n3 -- "snapshots / SSTables" --> s3
+    obs -. scrapes .-> shard
+    chaos -. "kills / partitions" .-> shard
+    tofu -- "creates cluster, Helm releases" --> kind
+    tofu -- "buckets, IAM, own state" --> s3
 ```
 
 Layers, bottom-up:
@@ -107,18 +120,31 @@ Layers, bottom-up:
 
 Each milestone: code + tests + README section + a public post.
 
+```mermaid
+flowchart LR
+    M0["M0<br/>Skeleton +<br/>in-memory KV"] --> M1["M1<br/>LSM engine"]
+    M1 --> M2["M2<br/>Raft basics"]
+    M2 --> M3["M3<br/>Raft hardening +<br/>checker"]
+    M3 --> M4["M4<br/>kind + OpenTofu<br/>+ Floci"]
+    M4 --> M5["M5<br/>S3 snapshots"]
+    M5 --> M6["M6<br/>Chaos Mesh"]
+    M6 --> M7["M7<br/>Partitioning"]
+    M7 --> M8["M8<br/>MVCC + SI"]
+    M8 --> M9["M9+<br/>open backlog"]
+```
+
 | # | Milestone | DDIA | Demo / post |
 |---|---|---|---|
 | M0 | Repo skeleton, CI, single-node in-memory KV with CLI | Ch 1 | "Day 1: starting a database from scratch" |
 | M1 | LSM storage engine: WAL, memtable, SSTables, compaction, crash recovery | Ch 3 | Kill -9 mid-write, data survives; LSM vs naive benchmarks |
 | M2 | Raft: election + log replication, 3 nodes on localhost | Ch 5, 9 | Kill the leader, watch re-election |
 | M3 | Raft hardening: persistence, snapshots, linearizability checker | Ch 9 | Checker passes under random partitions |
-| M4 | Deploy: kind + Terraform + Floci, StatefulSet, Prometheus/Grafana | — | `terraform apply` → live dashboard GIF |
+| M4 | Deploy: kind + OpenTofu + Floci, StatefulSet, Prometheus/Grafana | — | `tofu apply` → live dashboard GIF |
 | M5 | S3 snapshots + restore via Floci | Ch 3, 5 | Wipe a node's disk, it rebuilds from S3 |
 | M6 | Chaos Mesh experiments in-cluster, checker running against the cluster | Ch 8 | Dashboard stays correct while chaos kills leaders |
 | M7 | Partitioning: multiple Raft groups, routing, rebalancing | Ch 6 | Add a node, shards move live |
 | M8 | MVCC + snapshot isolation transactions | Ch 7 | Write-skew demo and how isolation level changes it |
-| M9+ | Open backlog: serializable isolation, secondary indexes, CDC stream out (Ch 11), batch export (Ch 10), real-AWS deploy, read replicas / follower reads, leases, multi-region simulation | 10–12 | One post each |
+| M9+ | Open backlog: serializable isolation, cross-shard transactions, full-cluster restore from S3, secondary indexes, CDC stream out (Ch 11), batch export (Ch 10), real-AWS deploy, follower reads, leases, multi-region simulation | 10–12 | One post each |
 
 Ordering rationale: infra (M4–M6) lands right after single-group Raft works, so
 the visible "it survives chaos" story arrives early, and later features
@@ -138,22 +164,24 @@ the visible "it survives chaos" story arrives early, and later features
   terminal recording, Grafana GIF, or benchmark chart.
 - `docs/journal/` in the repo: short notes per chapter (what the book says,
   what surprised me while building it).
+- `docs/chapters.md`: chapter-by-chapter map of DDIA ideas to YAD features.
 
-## Decisions from builder check (author's calls, open to change)
+## Design decisions (open to change)
 
 - **Transactions scope:** M8 is single-shard snapshot isolation. Cross-shard
   transactions (2PC or Percolator-style, shared timestamp oracle) are their own
   later milestone in the M9+ backlog. M7's MVCC key format should still carry a
   timestamp so that later step needs no rewrite.
-- **Recruiter demo:** a lightweight `docker compose up` (3 nodes + a
-  "kill the leader" script) available from M2/M3 and kept green in CI. The full
-  kind/Terraform/Floci stack is the "deep" demo, documented separately with RAM
-  requirements and a prerequisite check script.
-- **Floci + Terraform bootstrap:** Floci runs as its own Docker container
+- **Floci + OpenTofu bootstrap:** Floci runs as its own Docker container
   outside kind, attached to the kind Docker network so pods reach it by name.
-  Two Terraform stages: `infra/bootstrap` (local state; creates the state
-  bucket) then `infra/main` (S3 backend on Floci; kind cluster, buckets, IAM,
-  Helm). A `make up` wrapper runs Floci start → bootstrap → main.
+  Two OpenTofu stages, then a `make up` wrapper that runs them in order:
+
+  ```mermaid
+  flowchart LR
+      A["Start Floci<br/>(docker)"] --> B["infra/bootstrap<br/>local state;<br/>creates state bucket"]
+      B --> C["infra/main<br/>S3 backend on Floci;<br/>kind, buckets, IAM, Helm"]
+  ```
+
 - **M5 restore scope:** single-node rebuild first (download latest snapshot
   from S3, then catch up from the leader via Raft). Full-cluster disaster
   recovery from S3 is an M9+ backlog item.
@@ -162,7 +190,7 @@ the visible "it survives chaos" story arrives early, and later features
   and is the fallback if Chaos Mesh network faults don't work on Docker
   Desktop's WSL2 kernel. Chaos Mesh pod-kill is still the M6 target.
 
-## Who writes the code (author's decision)
+## Who writes the code
 
 **The author writes the core logic by hand; Claude coaches.** For each step,
 Claude prepares files, function signatures, tests and scaffolding; the author

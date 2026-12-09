@@ -18,5 +18,5 @@ One line of theory, one thing we build. Chapter numbers follow the
 | 11 | Stream Processing | Logs as the source of truth; change data capture (CDC) and event streams | CDC stream: tail the Raft log and publish changes to subscribers | M9+ |
 | 12 | Future of Data Systems | Unbundle the database: compose specialised systems around a log; verify, don't just trust | Write-up: YAD as a log + derived views; end-to-end correctness checks as a habit | M9+ |
 
-Infra that runs underneath all of it: **kind** (Kubernetes), **Terraform**,
+Infra that runs underneath all of it: **kind** (Kubernetes), **OpenTofu**,
 **Floci** (local AWS: S3 + IAM), **Prometheus/Grafana**, **Chaos Mesh**.
