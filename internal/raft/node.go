@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"context"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -173,7 +174,12 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	return AppendEntriesReply{Term: node.currentTerm}
+	if args.Term < node.currentTerm {
+		return AppendEntriesReply{Term: node.currentTerm}
+	}
+	node.becomeFollower(args.Term)
+	node.resetElectionDeadline()
+	return AppendEntriesReply{Term: node.currentTerm, Success: true}
 }
 
 func (node *Node) startElection() {
@@ -182,7 +188,49 @@ func (node *Node) startElection() {
 	node.resetElectionDeadline()
 }
 
-func (node *Node) sendHeartbeats() {}
+func (node *Node) becomeLeader() {
+	node.role = Leader
+	lastIndex, _ := node.lastLogIndexAndTerm()
+	for _, peerID := range node.otherPeers() {
+		node.nextIndex[peerID] = lastIndex + 1
+		node.matchIndex[peerID] = 0
+	}
+	node.lastHeartbeatSent = time.Time{}
+}
+
+func (node *Node) sendHeartbeats() {
+	node.mu.Lock()
+	if node.role != Leader {
+		node.mu.Unlock()
+		return
+	}
+	lastIndex, lastTerm := node.lastLogIndexAndTerm()
+	args := AppendEntriesArgs{
+		Term:         node.currentTerm,
+		LeaderID:     node.config.ID,
+		PrevLogIndex: lastIndex,
+		PrevLogTerm:  lastTerm,
+		LeaderCommit: node.commitIndex,
+	}
+	peers := node.otherPeers()
+	node.mu.Unlock()
+
+	for _, peerID := range peers {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*2)
+			defer cancel()
+			reply, err := node.transport.AppendEntries(ctx, peerID, args)
+			if err != nil {
+				return
+			}
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			if reply.Term > node.currentTerm {
+				node.becomeFollower(reply.Term)
+			}
+		}()
+	}
+}
 
 func (node *Node) applyCommitted() {}
 
