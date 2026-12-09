@@ -306,7 +306,19 @@ func (node *Node) sendHeartbeats() {
 	}
 }
 
-func (node *Node) applyCommitted() {}
+func (node *Node) applyCommitted() {
+	node.mu.Lock()
+	var toApply []ApplyMsg
+	for node.lastApplied < node.commitIndex {
+		node.lastApplied++
+		toApply = append(toApply, ApplyMsg{Index: node.lastApplied, Command: node.log[node.lastApplied].Command})
+	}
+	node.mu.Unlock()
+
+	for _, message := range toApply {
+		node.applyCh <- message
+	}
+}
 
 func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	return -1, -1, false
