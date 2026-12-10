@@ -137,7 +137,7 @@ func (server *Server) wakeWaiter(index int, result applyResult) {
 }
 
 func (server *Server) isDuplicate(command Command) bool {
-	return false
+	return command.ClientID != 0 && command.Operation != OperationGet && command.Sequence <= server.lastSequence[command.ClientID]
 }
 
 func (server *Server) installSnapshot(message raft.ApplyMsg) {
@@ -170,13 +170,22 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 	}
 
 	result := applyResult{requestID: command.RequestID}
+	duplicate := server.isDuplicate(command)
+	if !duplicate && command.ClientID != 0 && command.Operation != OperationGet {
+		server.lastSequence[command.ClientID] = command.Sequence
+	}
+
 	switch command.Operation {
 	case OperationGet:
 		result.value, result.err = server.store.Get(command.Key)
 	case OperationPut:
-		result.err = server.store.Put(command.Key, command.Value)
+		if !duplicate {
+			result.err = server.store.Put(command.Key, command.Value)
+		}
 	case OperationDelete:
-		result.err = server.store.Delete(command.Key)
+		if !duplicate {
+			result.err = server.store.Delete(command.Key)
+		}
 	}
 	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
