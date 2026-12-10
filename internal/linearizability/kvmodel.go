@@ -17,7 +17,17 @@ type kvState struct {
 }
 
 func kvStep(state, input, output any) (bool, any) {
-	return true, state
+	current := state.(kvState)
+	request := input.(KVInput)
+	switch request.Operation {
+	case "put":
+		return true, kvState{Value: request.Value, Found: true}
+	case "delete":
+		return true, kvState{}
+	default:
+		seen := output.(KVOutput)
+		return seen.Found == current.Found && seen.Value == current.Value, current
+	}
 }
 
 var KVModel = Model{
