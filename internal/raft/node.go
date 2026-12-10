@@ -24,7 +24,11 @@ type Node struct {
 	votedFor    int
 	leaderID    int
 	log         []LogEntry
-	role        Role
+
+	snapshotIndex int
+	snapshotTerm  int
+
+	role Role
 
 	commitIndex int
 	lastApplied int
@@ -39,9 +43,11 @@ type Node struct {
 }
 
 type persistentState struct {
-	CurrentTerm int
-	VotedFor    int
-	Log         []LogEntry
+	CurrentTerm   int
+	VotedFor      int
+	Log           []LogEntry
+	SnapshotIndex int
+	SnapshotTerm  int
 }
 
 func NewNode(config Config, transport Transport, persister Persister, applyCh chan<- ApplyMsg) (*Node, error) {
@@ -74,7 +80,7 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 
 func (node *Node) persist() {
 	var buffer bytes.Buffer
-	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log}
+	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm}
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
 		panic(err)
 	}
@@ -92,6 +98,8 @@ func (node *Node) readPersist(state []byte) error {
 	node.currentTerm = saved.CurrentTerm
 	node.votedFor = saved.VotedFor
 	node.log = saved.Log
+	node.snapshotIndex = saved.SnapshotIndex
+	node.snapshotTerm = saved.SnapshotTerm
 	return nil
 }
 
@@ -189,8 +197,27 @@ func (node *Node) resetElectionDeadline() {
 }
 
 func (node *Node) lastLogIndexAndTerm() (index, term int) {
-	index = len(node.log) - 1
-	return index, node.log[index].Term
+	return node.lastIndex(), node.log[len(node.log)-1].Term
+}
+
+func (node *Node) lastIndex() int {
+	return node.snapshotIndex + len(node.log) - 1
+}
+
+func (node *Node) termAt(index int) int {
+	return node.log[index-node.snapshotIndex].Term
+}
+
+func (node *Node) entryAt(index int) LogEntry {
+	return node.log[index-node.snapshotIndex]
+}
+
+func (node *Node) entriesFrom(index int) []LogEntry {
+	return slices.Clone(node.log[index-node.snapshotIndex:])
+}
+
+func (node *Node) truncateFrom(index int) {
+	node.log = node.log[:index-node.snapshotIndex]
 }
 
 func (node *Node) majority() int {
@@ -251,17 +278,17 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	node.leaderID = args.LeaderID
 
 	lastIndex, _ := node.lastLogIndexAndTerm()
-	if args.PrevLogIndex > lastIndex || node.log[args.PrevLogIndex].Term != args.PrevLogTerm {
+	if args.PrevLogIndex > lastIndex || node.termAt(args.PrevLogIndex) != args.PrevLogTerm {
 		return AppendEntriesReply{Term: node.currentTerm}
 	}
 
 	for offset, entry := range args.Entries {
 		pageIndex := args.PrevLogIndex + 1 + offset
-		if pageIndex <= len(node.log)-1 {
-			if node.log[pageIndex].Term == entry.Term {
+		if pageIndex <= node.lastIndex() {
+			if node.termAt(pageIndex) == entry.Term {
 				continue
 			}
-			node.log = node.log[:pageIndex]
+			node.truncateFrom(pageIndex)
 		}
 		node.log = append(node.log, entry)
 	}
@@ -351,13 +378,13 @@ func (node *Node) replicateTo(peerID int) {
 			node.mu.Unlock()
 			return
 		}
-		nextIndex := max(1, min(node.nextIndex[peerID], len(node.log)))
+		nextIndex := max(1, min(node.nextIndex[peerID], node.lastIndex()+1))
 		args := AppendEntriesArgs{
 			Term:         node.currentTerm,
 			LeaderID:     node.config.ID,
 			PrevLogIndex: nextIndex - 1,
-			PrevLogTerm:  node.log[nextIndex-1].Term,
-			Entries:      slices.Clone(node.log[nextIndex:]),
+			PrevLogTerm:  node.termAt(nextIndex - 1),
+			Entries:      node.entriesFrom(nextIndex),
 			LeaderCommit: node.commitIndex,
 		}
 		node.mu.Unlock()
@@ -400,8 +427,8 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 }
 
 func (node *Node) advanceCommitIndex() {
-	for candidateIndex := len(node.log) - 1; candidateIndex > node.commitIndex; candidateIndex-- {
-		if node.log[candidateIndex].Term != node.currentTerm {
+	for candidateIndex := node.lastIndex(); candidateIndex > node.commitIndex; candidateIndex-- {
+		if node.termAt(candidateIndex) != node.currentTerm {
 			return
 		}
 		replicas := 1
@@ -422,7 +449,7 @@ func (node *Node) applyCommitted() {
 	var toApply []ApplyMsg
 	for node.lastApplied < node.commitIndex {
 		node.lastApplied++
-		toApply = append(toApply, ApplyMsg{Index: node.lastApplied, Command: node.log[node.lastApplied].Command})
+		toApply = append(toApply, ApplyMsg{Index: node.lastApplied, Command: node.entryAt(node.lastApplied).Command})
 	}
 	node.mu.Unlock()
 
@@ -441,5 +468,5 @@ func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	node.lastHeartbeatSent = time.Time{}
 	node.persist()
 
-	return len(node.log) - 1, node.currentTerm, true
+	return node.lastIndex(), node.currentTerm, true
 }
