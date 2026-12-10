@@ -26,6 +26,7 @@ type applyResult struct {
 
 type ServerOptions struct {
 	MaxRaftStateBytes int
+	unsafeLocalReads  bool
 }
 
 type Server struct {
@@ -79,6 +80,9 @@ func (server *Server) Get(ctx context.Context, key []byte) ([]byte, error) {
 func (server *Server) Execute(ctx context.Context, command Command) ([]byte, error) {
 	if command.Operation == OperationPut && len(command.Key) == 0 {
 		return nil, kv.ErrEmptyKey
+	}
+	if server.options.unsafeLocalReads && command.Operation == OperationGet {
+		return server.store.Get(command.Key)
 	}
 	return server.submit(ctx, command)
 }

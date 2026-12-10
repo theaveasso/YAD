@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ type testCluster struct {
 	network    *raft.Network
 	peers      []int
 	options    ServerOptions
+	unreliable bool
 	persisters []*raft.MemoryPersister
 
 	mu      sync.Mutex
@@ -31,11 +33,16 @@ func newTestCluster(t *testing.T) *testCluster {
 }
 
 func newTestClusterWith(t *testing.T, size int, options ServerOptions) *testCluster {
+	return newTestClusterFull(t, size, options, false)
+}
+
+func newTestClusterFull(t *testing.T, size int, options ServerOptions, unreliable bool) *testCluster {
 	t.Helper()
 	cluster := &testCluster{
 		t:          t,
 		network:    raft.NewNetwork(),
 		options:    options,
+		unreliable: unreliable,
 		persisters: make([]*raft.MemoryPersister, size),
 		nodes:      make([]*raft.Node, size),
 		stores:     make([]*memstore.Store, size),
@@ -60,7 +67,11 @@ func newTestClusterWith(t *testing.T, size int, options ServerOptions) *testClus
 
 func (cluster *testCluster) startServer(id int) {
 	applyCh := make(chan raft.ApplyMsg)
-	node, err := raft.NewNode(raft.DefaultConfig(id, cluster.peers), cluster.network.TransportFor(id), cluster.persisters[id], applyCh)
+	transport := cluster.network.TransportFor(id)
+	if cluster.unreliable {
+		transport = raft.NewFaultyTransport(transport, raft.Unreliable, rand.Uint64())
+	}
+	node, err := raft.NewNode(raft.DefaultConfig(id, cluster.peers), transport, cluster.persisters[id], applyCh)
 	if err != nil {
 		cluster.t.Fatal(err)
 	}
