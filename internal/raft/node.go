@@ -1,7 +1,9 @@
 package raft
 
 import (
+	"bytes"
 	"context"
+	"encoding/gob"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -36,6 +38,12 @@ type Node struct {
 	stopOnce sync.Once
 }
 
+type persistentState struct {
+	CurrentTerm int
+	VotedFor    int
+	Log         []LogEntry
+}
+
 func NewNode(config Config, transport Transport, persister Persister, applyCh chan<- ApplyMsg) (*Node, error) {
 	node := &Node{
 		config:     config,
@@ -65,9 +73,25 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 }
 
 func (node *Node) persist() {
+	var buffer bytes.Buffer
+	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log}
+	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
+		panic(err)
+	}
+	if err := node.persister.Save(buffer.Bytes(), nil); err != nil {
+		panic(err)
+	}
 }
 
 func (node *Node) readPersist(state []byte) error {
+	var saved persistentState
+	if err := gob.NewDecoder(bytes.NewReader(state)).Decode(&saved); err != nil {
+		return err
+	}
+
+	node.currentTerm = saved.CurrentTerm
+	node.votedFor = saved.VotedFor
+	node.log = saved.Log
 	return nil
 }
 
@@ -150,6 +174,7 @@ func (node *Node) becomeFollower(term int) {
 		node.currentTerm = term
 		node.votedFor = -1
 		node.leaderID = -1
+		node.persist()
 	}
 	node.role = Follower
 }
@@ -208,7 +233,9 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	if grant {
 		node.votedFor = args.CandidateID
 		node.resetElectionDeadline()
+		node.persist()
 	}
+
 	return RequestVoteReply{Term: node.currentTerm, VoteGranted: grant}
 }
 
@@ -238,6 +265,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 		}
 		node.log = append(node.log, entry)
 	}
+	node.persist()
 
 	lastNewIndex := args.PrevLogIndex + len(args.Entries)
 	if args.LeaderCommit > node.commitIndex {
@@ -257,6 +285,7 @@ func (node *Node) startElection() {
 	lastIndex, lastTerm := node.lastLogIndexAndTerm()
 	args := RequestVoteArgs{Term: electionTerm, CandidateID: node.config.ID, LastLogIndex: lastIndex, LastLogTerm: lastTerm}
 	peers := node.otherPeers()
+	node.persist()
 	node.mu.Unlock()
 
 	votesReceived := 1
@@ -288,7 +317,6 @@ func (node *Node) startElection() {
 			}
 		}()
 	}
-
 }
 
 func (node *Node) becomeLeader() {
@@ -411,5 +439,7 @@ func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	}
 	node.log = append(node.log, LogEntry{Term: node.currentTerm, Command: command})
 	node.lastHeartbeatSent = time.Time{}
+	node.persist()
+
 	return len(node.log) - 1, node.currentTerm, true
 }
