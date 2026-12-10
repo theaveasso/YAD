@@ -13,7 +13,9 @@ type testCluster struct {
 	peers      []int
 	nodes      []*Node
 	persisters []*MemoryPersister
+	transports []*FaultyTransport
 	crashed    map[int]bool
+	nodesMu    sync.Mutex
 
 	mu          sync.Mutex
 	applied     [][]ApplyMsg
@@ -34,6 +36,7 @@ func newTestCluster(t *testing.T, size int) *testCluster {
 		network:     NewNetwork(),
 		nodes:       make([]*Node, size),
 		persisters:  make([]*MemoryPersister, size),
+		transports:  make([]*FaultyTransport, size),
 		crashed:     map[int]bool{},
 		applied:     make([][]ApplyMsg, size),
 		generations: make([]int, size),
@@ -43,14 +46,33 @@ func newTestCluster(t *testing.T, size int) *testCluster {
 	}
 	for _, id := range cluster.peers {
 		cluster.persisters[id] = NewMemoryPersister()
+		cluster.transports[id] = NewFaultyTransport(cluster.network.TransportFor(id), Faults{}, uint64(time.Now().UnixNano())+uint64(id))
 		cluster.startNode(id)
 	}
 	t.Cleanup(func() {
+		cluster.nodesMu.Lock()
+		defer cluster.nodesMu.Unlock()
 		for _, node := range cluster.nodes {
 			node.Stop()
 		}
 	})
 	return cluster
+}
+
+func (cluster *testCluster) node(id int) *Node {
+	cluster.nodesMu.Lock()
+	defer cluster.nodesMu.Unlock()
+	return cluster.nodes[id]
+}
+
+func (cluster *testCluster) setUnreliable(unreliable bool) {
+	faults := Faults{}
+	if unreliable {
+		faults = Unreliable
+	}
+	for _, transport := range cluster.transports {
+		transport.SetFaults(faults)
+	}
 }
 
 func (cluster *testCluster) startNode(id int) {
@@ -61,11 +83,13 @@ func (cluster *testCluster) startNode(id int) {
 	cluster.mu.Unlock()
 
 	applyCh := make(chan ApplyMsg)
-	node, err := NewNode(DefaultConfig(id, cluster.peers), cluster.network.TransportFor(id), cluster.persisters[id], applyCh)
+	node, err := NewNode(DefaultConfig(id, cluster.peers), cluster.transports[id], cluster.persisters[id], applyCh)
 	if err != nil {
 		cluster.t.Fatalf("node %d: NewNode: %v", id, err)
 	}
+	cluster.nodesMu.Lock()
 	cluster.nodes[id] = node
+	cluster.nodesMu.Unlock()
 	cluster.network.Register(id, node)
 	go cluster.collect(id, generation, applyCh, node.stopCh)
 	node.Start()
@@ -73,7 +97,7 @@ func (cluster *testCluster) startNode(id int) {
 
 func (cluster *testCluster) crash(id int) {
 	cluster.network.Disconnect(id)
-	cluster.nodes[id].Stop()
+	cluster.node(id).Stop()
 	cluster.persisters[id] = cluster.persisters[id].Copy()
 	cluster.crashed[id] = true
 }
@@ -124,7 +148,7 @@ func (cluster *testCluster) checkOneLeader() int {
 		time.Sleep(100 * time.Millisecond)
 		leadersByTerm := map[int][]int{}
 		for _, id := range cluster.connectedNodes() {
-			if term, isLeader := cluster.nodes[id].State(); isLeader {
+			if term, isLeader := cluster.node(id).State(); isLeader {
 				leadersByTerm[term] = append(leadersByTerm[term], id)
 			}
 		}
@@ -146,7 +170,7 @@ func (cluster *testCluster) checkOneLeader() int {
 func (cluster *testCluster) checkNoLeader(among []int) {
 	cluster.t.Helper()
 	for _, id := range among {
-		if _, isLeader := cluster.nodes[id].State(); isLeader {
+		if _, isLeader := cluster.node(id).State(); isLeader {
 			cluster.t.Fatalf("node %d is leader, expected no leader among %v", id, among)
 		}
 	}
@@ -156,7 +180,7 @@ func (cluster *testCluster) checkTermsAgree() int {
 	cluster.t.Helper()
 	agreedTerm := -1
 	for _, id := range cluster.connectedNodes() {
-		term, _ := cluster.nodes[id].State()
+		term, _ := cluster.node(id).State()
 		if agreedTerm == -1 {
 			agreedTerm = term
 		} else if term != agreedTerm {
@@ -187,10 +211,15 @@ func (cluster *testCluster) committedCount(index int) (count int, command string
 
 func (cluster *testCluster) one(command string, expectedNodes int) int {
 	cluster.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	return cluster.oneWithin(command, expectedNodes, 5*time.Second)
+}
+
+func (cluster *testCluster) oneWithin(command string, expectedNodes int, limit time.Duration) int {
+	cluster.t.Helper()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		for _, id := range cluster.connectedNodes() {
-			index, _, isLeader := cluster.nodes[id].Propose([]byte(command))
+			index, _, isLeader := cluster.node(id).Propose([]byte(command))
 			if !isLeader {
 				continue
 			}
@@ -206,7 +235,7 @@ func (cluster *testCluster) one(command string, expectedNodes int) int {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	cluster.t.Fatalf("command %q was not committed on %d nodes within 5s", command, expectedNodes)
+	cluster.t.Fatalf("command %q was not committed on %d nodes within %v", command, expectedNodes, limit)
 	return -1
 }
 
