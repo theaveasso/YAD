@@ -51,16 +51,35 @@ type AppendEntriesReply struct {
 type ApplyMsg struct {
 	Index   int
 	Command []byte
+
+	SnapshotValid bool
+	Snapshot      []byte
+	SnapshotIndex int
+	SnapshotTerm  int
+}
+
+type InstallSnapshotArgs struct {
+	Term              int
+	LeaderID          int
+	LastIncludedIndex int
+	LastIncludedTerm  int
+	Data              []byte
+}
+
+type InstallSnapshotReply struct {
+	Term int
 }
 
 type Transport interface {
 	RequestVote(ctx context.Context, peerID int, args RequestVoteArgs) (RequestVoteReply, error)
 	AppendEntries(ctx context.Context, peerID int, args AppendEntriesArgs) (AppendEntriesReply, error)
+	InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error)
 }
 
 type RPCHandler interface {
 	HandleRequestVote(args RequestVoteArgs) RequestVoteReply
 	HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
+	HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply
 }
 
 type Config struct {

@@ -81,6 +81,10 @@ func (transport *holdingTransport) AppendEntries(ctx context.Context, peerID int
 	return AppendEntriesReply{}, errUnreachable
 }
 
+func (transport *holdingTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	return InstallSnapshotReply{}, errUnreachable
+}
+
 func receiveVoteRequest(t *testing.T, transport *holdingTransport) heldVote {
 	t.Helper()
 	select {

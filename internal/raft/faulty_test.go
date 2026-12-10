@@ -21,6 +21,11 @@ func (transport *countingTransport) AppendEntries(ctx context.Context, peerID in
 	return AppendEntriesReply{Success: true}, nil
 }
 
+func (transport *countingTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	transport.delivered.Add(1)
+	return InstallSnapshotReply{}, nil
+}
+
 func TestFaultyDropRate(t *testing.T) {
 	inner := &countingTransport{}
 	faulty := NewFaultyTransport(inner, Faults{DropRate: 0.1}, 1)

@@ -125,3 +125,9 @@ func (transport *memTransport) AppendEntries(ctx context.Context, peerID int, ar
 		return handler.HandleAppendEntries(args)
 	})
 }
+
+func (transport *memTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	return call(ctx, transport, peerID, func(handler RPCHandler) InstallSnapshotReply {
+		return handler.HandleInstallSnapshot(args)
+	})
+}

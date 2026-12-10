@@ -107,3 +107,9 @@ func (transport *FaultyTransport) AppendEntries(ctx context.Context, peerID int,
 		return transport.inner.AppendEntries(deliveryCtx, peerID, args)
 	})
 }
+
+func (transport *FaultyTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	return sendWithFaults(ctx, transport.plan(), func(deliveryCtx context.Context) (InstallSnapshotReply, error) {
+		return transport.inner.InstallSnapshot(deliveryCtx, peerID, args)
+	})
+}

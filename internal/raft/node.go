@@ -25,8 +25,9 @@ type Node struct {
 	leaderID    int
 	log         []LogEntry
 
-	snapshotIndex int
-	snapshotTerm  int
+	snapshotIndex   int
+	snapshotTerm    int
+	pendingSnapshot *ApplyMsg
 
 	role Role
 
@@ -74,17 +75,34 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 			return nil, err
 		}
 	}
+	if node.snapshotIndex > 0 {
+		snapshot, err := persister.ReadSnapshot()
+		if err != nil {
+			return nil, err
+		}
+		node.commitIndex = node.snapshotIndex
+		node.lastApplied = node.snapshotIndex
+		node.pendingSnapshot = &ApplyMsg{SnapshotValid: true, Snapshot: snapshot, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm}
+	}
 	node.resetElectionDeadline()
 	return node, nil
 }
 
 func (node *Node) persist() {
+	node.save(nil)
+}
+
+func (node *Node) persistWithSnapshot(snapshot []byte) {
+	node.save(snapshot)
+}
+
+func (node *Node) save(snapshot []byte) {
 	var buffer bytes.Buffer
 	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm}
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
 		panic(err)
 	}
-	if err := node.persister.Save(buffer.Bytes(), nil); err != nil {
+	if err := node.persister.Save(buffer.Bytes(), snapshot); err != nil {
 		panic(err)
 	}
 }
@@ -277,6 +295,16 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	node.resetElectionDeadline()
 	node.leaderID = args.LeaderID
 
+	if args.PrevLogIndex < node.snapshotIndex {
+		alreadyInSnapshot := node.snapshotIndex - args.PrevLogIndex
+		if alreadyInSnapshot >= len(args.Entries) {
+			return AppendEntriesReply{Term: node.currentTerm, Success: true}
+		}
+		args.Entries = args.Entries[alreadyInSnapshot:]
+		args.PrevLogIndex = node.snapshotIndex
+		args.PrevLogTerm = node.snapshotTerm
+	}
+
 	lastIndex, _ := node.lastLogIndexAndTerm()
 	if args.PrevLogIndex > lastIndex || node.termAt(args.PrevLogIndex) != args.PrevLogTerm {
 		return AppendEntriesReply{Term: node.currentTerm}
@@ -379,6 +407,11 @@ func (node *Node) replicateTo(peerID int) {
 			return
 		}
 		nextIndex := max(1, min(node.nextIndex[peerID], node.lastIndex()+1))
+		if nextIndex <= node.snapshotIndex {
+			node.mu.Unlock()
+			node.sendSnapshotTo(peerID)
+			return
+		}
 		args := AppendEntriesArgs{
 			Term:         node.currentTerm,
 			LeaderID:     node.config.ID,
@@ -404,6 +437,55 @@ func (node *Node) replicateTo(peerID int) {
 			return
 		}
 	}
+}
+
+func (node *Node) sendSnapshotTo(peerID int) {
+	node.mu.Lock()
+	if node.role != Leader {
+		node.mu.Unlock()
+		return
+	}
+	snapshot, err := node.persister.ReadSnapshot()
+	if err != nil {
+		node.mu.Unlock()
+		return
+	}
+	args := InstallSnapshotArgs{
+		Term:              node.currentTerm,
+		LeaderID:          node.config.ID,
+		LastIncludedIndex: node.snapshotIndex,
+		LastIncludedTerm:  node.snapshotTerm,
+		Data:              snapshot,
+	}
+	node.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*4)
+	reply, err := node.transport.InstallSnapshot(ctx, peerID, args)
+	cancel()
+	if err != nil {
+		return
+	}
+
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if reply.Term > node.currentTerm {
+		node.becomeFollower(reply.Term)
+		return
+	}
+	if node.role != Leader || node.currentTerm != args.Term {
+		return
+	}
+	node.matchIndex[peerID] = max(node.matchIndex[peerID], args.LastIncludedIndex)
+	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
+}
+
+func (node *Node) Snapshot(index int, data []byte) {
+}
+
+func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return InstallSnapshotReply{Term: node.currentTerm}
 }
 
 func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, reply AppendEntriesReply) {
@@ -447,6 +529,10 @@ func (node *Node) advanceCommitIndex() {
 func (node *Node) applyCommitted() {
 	node.mu.Lock()
 	var toApply []ApplyMsg
+	if node.pendingSnapshot != nil {
+		toApply = append(toApply, *node.pendingSnapshot)
+		node.pendingSnapshot = nil
+	}
 	for node.lastApplied < node.commitIndex {
 		node.lastApplied++
 		toApply = append(toApply, ApplyMsg{Index: node.lastApplied, Command: node.entryAt(node.lastApplied).Command})

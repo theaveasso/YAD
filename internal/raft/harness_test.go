@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"encoding/gob"
 	"sync"
 	"testing"
 	"time"
@@ -91,7 +92,7 @@ func (cluster *testCluster) startNode(id int) {
 	cluster.nodes[id] = node
 	cluster.nodesMu.Unlock()
 	cluster.network.Register(id, node)
-	go cluster.collect(id, generation, applyCh, node.stopCh)
+	go cluster.collect(id, generation, node, applyCh)
 	node.Start()
 }
 
@@ -111,10 +112,36 @@ func (cluster *testCluster) restart(id int) {
 	cluster.network.Connect(id)
 }
 
-func (cluster *testCluster) collect(id, generation int, applyCh <-chan ApplyMsg, stopCh <-chan struct{}) {
+const snapshotEvery = 10
+
+func encodeAppliedCommands(messages []ApplyMsg) []byte {
+	var commands [][]byte
+	for _, message := range messages {
+		commands = append(commands, message.Command)
+	}
+	var buffer bytes.Buffer
+	if err := gob.NewEncoder(&buffer).Encode(commands); err != nil {
+		panic(err)
+	}
+	return buffer.Bytes()
+}
+
+func decodeAppliedCommands(data []byte) []ApplyMsg {
+	var commands [][]byte
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&commands); err != nil {
+		panic(err)
+	}
+	var messages []ApplyMsg
+	for position, command := range commands {
+		messages = append(messages, ApplyMsg{Index: position + 1, Command: command})
+	}
+	return messages
+}
+
+func (cluster *testCluster) collect(id, generation int, node *Node, applyCh <-chan ApplyMsg) {
 	for {
 		select {
-		case <-stopCh:
+		case <-node.stopCh:
 			return
 		case message := <-applyCh:
 			cluster.mu.Lock()
@@ -122,12 +149,28 @@ func (cluster *testCluster) collect(id, generation int, applyCh <-chan ApplyMsg,
 				cluster.mu.Unlock()
 				return
 			}
+			if message.SnapshotValid {
+				restored := decodeAppliedCommands(message.Snapshot)
+				if len(restored) != message.SnapshotIndex {
+					cluster.t.Errorf("node %d: snapshot at index %d holds %d commands", id, message.SnapshotIndex, len(restored))
+				}
+				cluster.applied[id] = restored
+				cluster.mu.Unlock()
+				continue
+			}
 			previous := len(cluster.applied[id])
 			if message.Index != previous+1 {
 				cluster.t.Errorf("node %d applied index %d after %d entries: out of order", id, message.Index, previous)
 			}
 			cluster.applied[id] = append(cluster.applied[id], message)
+			var snapshot []byte
+			if message.Index%snapshotEvery == 0 {
+				snapshot = encodeAppliedCommands(cluster.applied[id])
+			}
 			cluster.mu.Unlock()
+			if snapshot != nil {
+				node.Snapshot(message.Index, snapshot)
+			}
 		}
 	}
 }

@@ -22,6 +22,11 @@ func (service *raftService) AppendEntries(args AppendEntriesArgs, reply *AppendE
 	return nil
 }
 
+func (service *raftService) InstallSnapshot(args InstallSnapshotArgs, reply *InstallSnapshotReply) error {
+	*reply = service.handler.HandleInstallSnapshot(args)
+	return nil
+}
+
 func ServeRPC(listener net.Listener, handler RPCHandler) {
 	server := rpc.NewServer()
 	if err := server.RegisterName("Raft", &raftService{handler: handler}); err != nil {
@@ -101,5 +106,11 @@ func (transport *RPCTransport) RequestVote(ctx context.Context, peerID int, args
 func (transport *RPCTransport) AppendEntries(ctx context.Context, peerID int, args AppendEntriesArgs) (AppendEntriesReply, error) {
 	var reply AppendEntriesReply
 	err := transport.call(ctx, peerID, "Raft.AppendEntries", args, &reply)
+	return reply, err
+}
+
+func (transport *RPCTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	var reply InstallSnapshotReply
+	err := transport.call(ctx, peerID, "Raft.InstallSnapshot", args, &reply)
 	return reply, err
 }
