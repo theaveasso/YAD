@@ -16,6 +16,8 @@ type Command struct {
 	Key       []byte
 	Value     []byte
 	RequestID uint64
+	ClientID  uint64
+	Sequence  uint64
 }
 
 func encodeCommand(command Command) ([]byte, error) {

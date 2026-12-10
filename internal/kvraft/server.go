@@ -24,16 +24,31 @@ type applyResult struct {
 	err       error
 }
 
+type ServerOptions struct {
+	MaxRaftStateBytes int
+}
+
 type Server struct {
-	node  *raft.Node
-	store kv.Store
+	node      *raft.Node
+	store     kv.Store
+	persister raft.Persister
+	options   ServerOptions
+
+	lastSequence map[uint64]uint64
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
 }
 
-func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg) *Server {
-	server := &Server{node: node, store: store, waiters: map[int]chan applyResult{}}
+func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, persister raft.Persister, options ServerOptions) *Server {
+	server := &Server{
+		node:         node,
+		store:        store,
+		persister:    persister,
+		options:      options,
+		lastSequence: map[uint64]uint64{},
+		waiters:      map[int]chan applyResult{},
+	}
 	go func() {
 		for message := range applyCh {
 			server.applyMessage(message)
@@ -48,20 +63,24 @@ func (server *Server) IsLeader() bool {
 }
 
 func (server *Server) Put(ctx context.Context, key, value []byte) error {
-	if len(key) == 0 {
-		return kv.ErrEmptyKey
-	}
-	_, err := server.submit(ctx, Command{Operation: OperationPut, Key: key, Value: value})
+	_, err := server.Execute(ctx, Command{Operation: OperationPut, Key: key, Value: value})
 	return err
 }
 
 func (server *Server) Delete(ctx context.Context, key []byte) error {
-	_, err := server.submit(ctx, Command{Operation: OperationDelete, Key: key})
+	_, err := server.Execute(ctx, Command{Operation: OperationDelete, Key: key})
 	return err
 }
 
 func (server *Server) Get(ctx context.Context, key []byte) ([]byte, error) {
-	return server.submit(ctx, Command{Operation: OperationGet, Key: key})
+	return server.Execute(ctx, Command{Operation: OperationGet, Key: key})
+}
+
+func (server *Server) Execute(ctx context.Context, command Command) ([]byte, error) {
+	if command.Operation == OperationPut && len(command.Key) == 0 {
+		return nil, kv.ErrEmptyKey
+	}
+	return server.submit(ctx, command)
 }
 
 func (server *Server) submit(ctx context.Context, command Command) ([]byte, error) {
@@ -117,7 +136,34 @@ func (server *Server) wakeWaiter(index int, result applyResult) {
 	waiter <- result
 }
 
+func (server *Server) isDuplicate(command Command) bool {
+	return false
+}
+
+func (server *Server) installSnapshot(message raft.ApplyMsg) {
+	lastSequence, err := restoreSnapshot(server.store, message.Snapshot)
+	if err != nil {
+		panic(err)
+	}
+	server.lastSequence = lastSequence
+}
+
+func (server *Server) snapshotIfNeeded(index int) {
+	if server.options.MaxRaftStateBytes <= 0 || server.persister.StateSize() < server.options.MaxRaftStateBytes {
+		return
+	}
+	data, err := encodeSnapshot(server.store, server.lastSequence)
+	if err != nil {
+		panic(err)
+	}
+	server.node.Snapshot(index, data)
+}
+
 func (server *Server) applyMessage(message raft.ApplyMsg) {
+	if message.SnapshotValid {
+		server.installSnapshot(message)
+		return
+	}
 	command, err := decodeCommand(message.Command)
 	if err != nil {
 		return
@@ -133,4 +179,5 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 		result.err = server.store.Delete(command.Key)
 	}
 	server.wakeWaiter(message.Index, result)
+	server.snapshotIfNeeded(message.Index)
 }

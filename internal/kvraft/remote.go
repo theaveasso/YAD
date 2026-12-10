@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -21,6 +24,9 @@ type RemoteStore struct {
 	httpClient *http.Client
 	retryFor   time.Duration
 
+	clientID uint64
+	sequence atomic.Uint64
+
 	mu        sync.Mutex
 	preferred string
 }
@@ -31,6 +37,7 @@ func NewRemoteStore(addresses []string) *RemoteStore {
 		httpClient: &http.Client{Timeout: 3 * time.Second},
 		retryFor:   5 * time.Second,
 		preferred:  addresses[0],
+		clientID:   rand.Uint64() | 1,
 	}
 }
 
@@ -82,6 +89,7 @@ func (store *RemoteStore) nextAfter(address string) string {
 }
 
 func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
+	sequence := store.sequence.Add(1)
 	deadline := time.Now().Add(store.retryFor)
 	var lastErr error
 	for time.Now().Before(deadline) {
@@ -90,6 +98,8 @@ func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		request.Header.Set(ClientIDHeader, strconv.FormatUint(store.clientID, 10))
+		request.Header.Set(SequenceHeader, strconv.FormatUint(sequence, 10))
 		response, err := store.httpClient.Do(request)
 		if err != nil {
 			lastErr = err

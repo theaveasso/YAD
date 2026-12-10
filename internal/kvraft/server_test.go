@@ -3,6 +3,8 @@ package kvraft
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,38 +14,82 @@ import (
 )
 
 type testCluster struct {
-	t       *testing.T
-	network *raft.Network
+	t          *testing.T
+	network    *raft.Network
+	peers      []int
+	options    ServerOptions
+	persisters []*raft.MemoryPersister
+
+	mu      sync.Mutex
 	nodes   []*raft.Node
 	stores  []*memstore.Store
 	servers []*Server
 }
 
 func newTestCluster(t *testing.T) *testCluster {
+	return newTestClusterWith(t, 3, ServerOptions{})
+}
+
+func newTestClusterWith(t *testing.T, size int, options ServerOptions) *testCluster {
 	t.Helper()
-	cluster := &testCluster{t: t, network: raft.NewNetwork()}
-	peers := []int{0, 1, 2}
-	for _, id := range peers {
-		applyCh := make(chan raft.ApplyMsg)
-		node, err := raft.NewNode(raft.DefaultConfig(id, peers), cluster.network.TransportFor(id), raft.NewMemoryPersister(), applyCh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		store := memstore.New()
-		cluster.network.Register(id, node)
-		cluster.nodes = append(cluster.nodes, node)
-		cluster.stores = append(cluster.stores, store)
-		cluster.servers = append(cluster.servers, NewServer(node, store, applyCh))
+	cluster := &testCluster{
+		t:          t,
+		network:    raft.NewNetwork(),
+		options:    options,
+		persisters: make([]*raft.MemoryPersister, size),
+		nodes:      make([]*raft.Node, size),
+		stores:     make([]*memstore.Store, size),
+		servers:    make([]*Server, size),
 	}
-	for _, node := range cluster.nodes {
-		node.Start()
+	for id := range size {
+		cluster.peers = append(cluster.peers, id)
+		cluster.persisters[id] = raft.NewMemoryPersister()
+	}
+	for _, id := range cluster.peers {
+		cluster.startServer(id)
 	}
 	t.Cleanup(func() {
+		cluster.mu.Lock()
+		defer cluster.mu.Unlock()
 		for _, node := range cluster.nodes {
 			node.Stop()
 		}
 	})
 	return cluster
+}
+
+func (cluster *testCluster) startServer(id int) {
+	applyCh := make(chan raft.ApplyMsg)
+	node, err := raft.NewNode(raft.DefaultConfig(id, cluster.peers), cluster.network.TransportFor(id), cluster.persisters[id], applyCh)
+	if err != nil {
+		cluster.t.Fatal(err)
+	}
+	store := memstore.New()
+	server := NewServer(node, store, applyCh, cluster.persisters[id], cluster.options)
+	cluster.mu.Lock()
+	cluster.nodes[id], cluster.stores[id], cluster.servers[id] = node, store, server
+	cluster.mu.Unlock()
+	cluster.network.Register(id, node)
+	node.Start()
+}
+
+func (cluster *testCluster) crash(id int) {
+	cluster.network.Disconnect(id)
+	cluster.mu.Lock()
+	cluster.nodes[id].Stop()
+	cluster.mu.Unlock()
+	cluster.persisters[id] = cluster.persisters[id].Copy()
+}
+
+func (cluster *testCluster) restart(id int) {
+	cluster.startServer(id)
+	cluster.network.Connect(id)
+}
+
+func (cluster *testCluster) currentServers() []*Server {
+	cluster.mu.Lock()
+	defer cluster.mu.Unlock()
+	return slices.Clone(cluster.servers)
 }
 
 func (cluster *testCluster) leader(among ...int) int {

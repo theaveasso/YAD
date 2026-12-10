@@ -102,12 +102,13 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string) error {
 	}
 
 	applyCh := make(chan raft.ApplyMsg)
-	node, err := raft.NewNode(raft.DefaultConfig(id, peerIDs), raft.NewRPCTransport(raftAddresses), raft.NewMemoryPersister(), applyCh)
+	persister := raft.NewMemoryPersister()
+	node, err := raft.NewNode(raft.DefaultConfig(id, peerIDs), raft.NewRPCTransport(raftAddresses), persister, applyCh)
 	if err != nil {
 		return err
 	}
 	go raft.ServeRPC(raftListener, node)
-	server := kvraft.NewServer(node, store, applyCh)
+	server := kvraft.NewServer(node, store, applyCh, persister, kvraft.ServerOptions{MaxRaftStateBytes: 1 << 20})
 	node.Start()
 	defer node.Stop()
 

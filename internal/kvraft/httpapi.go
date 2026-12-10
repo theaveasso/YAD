@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/theaveasso/YAD/internal/kv"
 )
@@ -16,6 +17,17 @@ type Status struct {
 	Term     int  `json:"term"`
 	Leader   bool `json:"leader"`
 	LeaderID int  `json:"leaderId"`
+}
+
+const (
+	ClientIDHeader = "X-Client-Id"
+	SequenceHeader = "X-Sequence"
+)
+
+func commandFromRequest(request *http.Request, operation string, value []byte) Command {
+	clientID, _ := strconv.ParseUint(request.Header.Get(ClientIDHeader), 10, 64)
+	sequence, _ := strconv.ParseUint(request.Header.Get(SequenceHeader), 10, 64)
+	return Command{Operation: operation, Key: []byte(request.PathValue("key")), Value: value, ClientID: clientID, Sequence: sequence}
 }
 
 func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handler {
@@ -40,7 +52,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	}
 
 	mux.HandleFunc("GET /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
-		value, err := server.Get(request.Context(), []byte(request.PathValue("key")))
+		value, err := server.Execute(request.Context(), commandFromRequest(request, OperationGet, nil))
 		if err != nil {
 			writeError(response, err)
 			return
@@ -54,7 +66,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 			http.Error(response, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := server.Put(request.Context(), []byte(request.PathValue("key")), value); err != nil {
+		if _, err := server.Execute(request.Context(), commandFromRequest(request, OperationPut, value)); err != nil {
 			writeError(response, err)
 			return
 		}
@@ -62,7 +74,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	})
 
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
-		if err := server.Delete(request.Context(), []byte(request.PathValue("key"))); err != nil {
+		if _, err := server.Execute(request.Context(), commandFromRequest(request, OperationDelete, nil)); err != nil {
 			writeError(response, err)
 			return
 		}
