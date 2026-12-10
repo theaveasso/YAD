@@ -17,7 +17,7 @@
 | What I did to the cluster | What happened |
 |---|---|
 | Kill all 3 processes after 100 writes | Restarted from disk, all 100 readable |
-| Kill a follower, write 100 without it | It came back and caught up (from a snapshot) |
+| Kill a follower, write 100 without it | It came back and caught up |
 | 10 s of partitions + crashes + 10% message loss | Every history linearizable |
 | Turn on "read from local copy" (on purpose) | Checker says **illegal** |
 | Docker: `stop` all 3, `start` all 3 | `color=blue` and 20 more keys still there; term 1 → 2 (remembered, not reset) |
