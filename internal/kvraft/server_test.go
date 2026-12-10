@@ -25,7 +25,10 @@ func newTestCluster(t *testing.T) *testCluster {
 	peers := []int{0, 1, 2}
 	for _, id := range peers {
 		applyCh := make(chan raft.ApplyMsg)
-		node := raft.NewNode(raft.DefaultConfig(id, peers), cluster.network.TransportFor(id), applyCh)
+		node, err := raft.NewNode(raft.DefaultConfig(id, peers), cluster.network.TransportFor(id), raft.NewMemoryPersister(), applyCh)
+		if err != nil {
+			t.Fatal(err)
+		}
 		store := memstore.New()
 		cluster.network.Register(id, node)
 		cluster.nodes = append(cluster.nodes, node)

@@ -10,7 +10,7 @@ func TestNetworkPartition(t *testing.T) {
 	network := NewNetwork()
 	peers := []int{0, 1, 2}
 	for _, id := range peers {
-		network.Register(id, NewNode(DefaultConfig(id, peers), network.TransportFor(id), nil))
+		network.Register(id, mustNode(NewNode(DefaultConfig(id, peers), network.TransportFor(id), NewMemoryPersister(), nil)))
 	}
 	reachable := func(fromID, toID int) bool {
 		_, err := network.TransportFor(fromID).RequestVote(context.Background(), toID, RequestVoteArgs{})

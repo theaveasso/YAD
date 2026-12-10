@@ -8,30 +8,42 @@ import (
 )
 
 type testCluster struct {
-	t       *testing.T
-	network *Network
-	nodes   []*Node
+	t          *testing.T
+	network    *Network
+	peers      []int
+	nodes      []*Node
+	persisters []*MemoryPersister
+	crashed    map[int]bool
 
-	mu      sync.Mutex
-	applied [][]ApplyMsg
+	mu          sync.Mutex
+	applied     [][]ApplyMsg
+	generations []int
+}
+
+func mustNode(node *Node, err error) *Node {
+	if err != nil {
+		panic(err)
+	}
+	return node
 }
 
 func newTestCluster(t *testing.T, size int) *testCluster {
 	t.Helper()
-	cluster := &testCluster{t: t, network: NewNetwork(), applied: make([][]ApplyMsg, size)}
-	var peers []int
+	cluster := &testCluster{
+		t:           t,
+		network:     NewNetwork(),
+		nodes:       make([]*Node, size),
+		persisters:  make([]*MemoryPersister, size),
+		crashed:     map[int]bool{},
+		applied:     make([][]ApplyMsg, size),
+		generations: make([]int, size),
+	}
 	for id := range size {
-		peers = append(peers, id)
+		cluster.peers = append(cluster.peers, id)
 	}
-	for _, id := range peers {
-		applyCh := make(chan ApplyMsg)
-		node := NewNode(DefaultConfig(id, peers), cluster.network.TransportFor(id), applyCh)
-		cluster.nodes = append(cluster.nodes, node)
-		cluster.network.Register(id, node)
-		go cluster.collect(id, applyCh, node.stopCh)
-	}
-	for _, node := range cluster.nodes {
-		node.Start()
+	for _, id := range cluster.peers {
+		cluster.persisters[id] = NewMemoryPersister()
+		cluster.startNode(id)
 	}
 	t.Cleanup(func() {
 		for _, node := range cluster.nodes {
@@ -41,13 +53,51 @@ func newTestCluster(t *testing.T, size int) *testCluster {
 	return cluster
 }
 
-func (cluster *testCluster) collect(id int, applyCh <-chan ApplyMsg, stopCh <-chan struct{}) {
+func (cluster *testCluster) startNode(id int) {
+	cluster.mu.Lock()
+	cluster.generations[id]++
+	generation := cluster.generations[id]
+	cluster.applied[id] = nil
+	cluster.mu.Unlock()
+
+	applyCh := make(chan ApplyMsg)
+	node, err := NewNode(DefaultConfig(id, cluster.peers), cluster.network.TransportFor(id), cluster.persisters[id], applyCh)
+	if err != nil {
+		cluster.t.Fatalf("node %d: NewNode: %v", id, err)
+	}
+	cluster.nodes[id] = node
+	cluster.network.Register(id, node)
+	go cluster.collect(id, generation, applyCh, node.stopCh)
+	node.Start()
+}
+
+func (cluster *testCluster) crash(id int) {
+	cluster.network.Disconnect(id)
+	cluster.nodes[id].Stop()
+	cluster.persisters[id] = cluster.persisters[id].Copy()
+	cluster.crashed[id] = true
+}
+
+func (cluster *testCluster) restart(id int) {
+	if !cluster.crashed[id] {
+		cluster.crash(id)
+	}
+	cluster.startNode(id)
+	delete(cluster.crashed, id)
+	cluster.network.Connect(id)
+}
+
+func (cluster *testCluster) collect(id, generation int, applyCh <-chan ApplyMsg, stopCh <-chan struct{}) {
 	for {
 		select {
 		case <-stopCh:
 			return
 		case message := <-applyCh:
 			cluster.mu.Lock()
+			if cluster.generations[id] != generation {
+				cluster.mu.Unlock()
+				return
+			}
 			previous := len(cluster.applied[id])
 			if message.Index != previous+1 {
 				cluster.t.Errorf("node %d applied index %d after %d entries: out of order", id, message.Index, previous)
@@ -161,7 +211,7 @@ func (cluster *testCluster) one(command string, expectedNodes int) int {
 }
 
 func newUnstartedNode(id int, peers []int, logTerms ...int) *Node {
-	node := NewNode(DefaultConfig(id, peers), nil, nil)
+	node := mustNode(NewNode(DefaultConfig(id, peers), nil, NewMemoryPersister(), nil))
 	for _, term := range logTerms {
 		node.log = append(node.log, LogEntry{Term: term})
 	}

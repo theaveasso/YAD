@@ -14,6 +14,7 @@ type Node struct {
 	mu        sync.Mutex
 	config    Config
 	transport Transport
+	persister Persister
 	applyCh   chan<- ApplyMsg
 	random    *rand.Rand
 
@@ -35,10 +36,11 @@ type Node struct {
 	stopOnce sync.Once
 }
 
-func NewNode(config Config, transport Transport, applyCh chan<- ApplyMsg) *Node {
+func NewNode(config Config, transport Transport, persister Persister, applyCh chan<- ApplyMsg) (*Node, error) {
 	node := &Node{
 		config:     config,
 		transport:  transport,
+		persister:  persister,
 		applyCh:    applyCh,
 		random:     rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(config.ID))),
 		votedFor:   -1,
@@ -49,8 +51,24 @@ func NewNode(config Config, transport Transport, applyCh chan<- ApplyMsg) *Node 
 		matchIndex: map[int]int{},
 		stopCh:     make(chan struct{}),
 	}
+	state, err := persister.ReadState()
+	if err != nil {
+		return nil, err
+	}
+	if len(state) > 0 {
+		if err := node.readPersist(state); err != nil {
+			return nil, err
+		}
+	}
 	node.resetElectionDeadline()
-	return node
+	return node, nil
+}
+
+func (node *Node) persist() {
+}
+
+func (node *Node) readPersist(state []byte) error {
+	return nil
 }
 
 func (node *Node) Start() {

@@ -94,7 +94,7 @@ func receiveVoteRequest(t *testing.T, transport *holdingTransport) heldVote {
 
 func TestElectionStartsCandidacy(t *testing.T) {
 	transport := &holdingTransport{votes: make(chan heldVote, 10)}
-	node := NewNode(DefaultConfig(0, threePeers), transport, nil)
+	node := mustNode(NewNode(DefaultConfig(0, threePeers), transport, NewMemoryPersister(), nil))
 	node.currentTerm = 3
 	before := node.electionDeadline
 	node.startElection()
@@ -111,7 +111,7 @@ func TestElectionStartsCandidacy(t *testing.T) {
 
 func TestStaleVoteReplyIgnored(t *testing.T) {
 	transport := &holdingTransport{votes: make(chan heldVote, 10)}
-	node := NewNode(DefaultConfig(0, threePeers), transport, nil)
+	node := mustNode(NewNode(DefaultConfig(0, threePeers), transport, NewMemoryPersister(), nil))
 
 	node.startElection()
 	staleRequests := []heldVote{receiveVoteRequest(t, transport), receiveVoteRequest(t, transport)}

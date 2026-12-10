@@ -7,7 +7,7 @@ import (
 )
 
 func nodeWithCommands(applyCh chan ApplyMsg, count int) *Node {
-	node := NewNode(DefaultConfig(0, threePeers), nil, applyCh)
+	node := mustNode(NewNode(DefaultConfig(0, threePeers), nil, NewMemoryPersister(), applyCh))
 	for number := 1; number <= count; number++ {
 		node.log = append(node.log, LogEntry{Term: 1, Command: []byte(fmt.Sprintf("c%d", number))})
 	}
