@@ -480,11 +480,47 @@ func (node *Node) sendSnapshotTo(peerID int) {
 }
 
 func (node *Node) Snapshot(index int, data []byte) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+
+	if index <= node.snapshotIndex || index > node.commitIndex {
+		return
+	}
+
+	newTerm := node.termAt(index)
+	kept := node.entriesFrom(index + 1)
+	node.log = append([]LogEntry{{Term: newTerm}}, kept...)
+	node.snapshotIndex = index
+	node.snapshotTerm = newTerm
+	node.persistWithSnapshot(data)
 }
 
 func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+
+	if args.Term < node.currentTerm {
+		return InstallSnapshotReply{Term: node.currentTerm}
+	}
+	node.becomeFollower(args.Term)
+	node.resetElectionDeadline()
+	node.leaderID = args.LeaderID
+
+	if args.LastIncludedIndex <= node.commitIndex {
+		return InstallSnapshotReply{Term: node.currentTerm}
+	}
+
+	var kept []LogEntry
+	if args.LastIncludedIndex <= node.lastIndex() && node.termAt(args.LastIncludedIndex) == args.LastIncludedTerm {
+		kept = node.entriesFrom(args.LastIncludedIndex + 1)
+	}
+	node.log = append([]LogEntry{{Term: args.LastIncludedTerm}}, kept...)
+	node.snapshotIndex = args.LastIncludedIndex
+	node.snapshotTerm = args.LastIncludedTerm
+	node.commitIndex = args.LastIncludedIndex
+	node.lastApplied = args.LastIncludedIndex
+	node.persistWithSnapshot(args.Data)
+	node.pendingSnapshot = &ApplyMsg{SnapshotValid: true, Snapshot: args.Data, SnapshotIndex: args.LastIncludedIndex, SnapshotTerm: args.LastIncludedTerm}
 	return InstallSnapshotReply{Term: node.currentTerm}
 }
 
