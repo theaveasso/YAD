@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,9 +26,10 @@ func main() {
 	peerHTTPFlag := flag.String("peer-http", "0=127.0.0.1:8000,1=127.0.0.1:8001,2=127.0.0.1:8002", "client-facing HTTP address of every node, used for leader redirects")
 	httpListen := flag.String("http", "", "HTTP listen address (default: this node's entry in --peer-http)")
 	dataDir := flag.String("dir", "", "data directory (default: ./data/node<id>)")
+	maxRaftState := flag.Int("max-raft-state", 1<<20, "snapshot once the Raft state grows past this many bytes (0 = never)")
 	flag.Parse()
 
-	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir); err != nil {
+	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState); err != nil {
 		log.Fatalf("yad-server: %v", err)
 	}
 }
@@ -59,7 +61,7 @@ func listenAddressFor(advertised string) (string, error) {
 	return ":" + port, nil
 }
 
-func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string) error {
+func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftState int) error {
 	raftAddresses, err := parseAddresses(peersFlag)
 	if err != nil {
 		return err
@@ -102,13 +104,16 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string) error {
 	}
 
 	applyCh := make(chan raft.ApplyMsg)
-	persister := raft.NewMemoryPersister()
+	persister, err := raft.NewFilePersister(filepath.Join(dataDir, "raft"))
+	if err != nil {
+		return err
+	}
 	node, err := raft.NewNode(raft.DefaultConfig(id, peerIDs), raft.NewRPCTransport(raftAddresses), persister, applyCh)
 	if err != nil {
 		return err
 	}
 	go raft.ServeRPC(raftListener, node)
-	server := kvraft.NewServer(node, store, applyCh, persister, kvraft.ServerOptions{MaxRaftStateBytes: 1 << 20})
+	server := kvraft.NewServer(node, store, applyCh, persister, kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState})
 	node.Start()
 	defer node.Stop()
 

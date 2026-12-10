@@ -17,8 +17,10 @@ import (
 )
 
 type clusterProcess struct {
-	command  *exec.Cmd
-	httpAddr string
+	command   *exec.Cmd
+	arguments []string
+	binary    string
+	httpAddr  string
 }
 
 func freeAddresses(t *testing.T, count int) []string {
@@ -68,27 +70,42 @@ func startCluster(t *testing.T, size int) []*clusterProcess {
 
 	var processes []*clusterProcess
 	for id := range size {
-		command := exec.Command(binary,
-			"--id", fmt.Sprint(id),
-			"--peers", joinAddresses(raftAddresses),
-			"--peer-http", joinAddresses(httpAddresses),
-			"--dir", t.TempDir(),
-		)
-		command.Stdout, command.Stderr = os.Stderr, os.Stderr
-		if err := command.Start(); err != nil {
-			t.Fatal(err)
+		process := &clusterProcess{
+			binary:   binary,
+			httpAddr: httpAddresses[id],
+			arguments: []string{
+				"--id", fmt.Sprint(id),
+				"--peers", joinAddresses(raftAddresses),
+				"--peer-http", joinAddresses(httpAddresses),
+				"--dir", t.TempDir(),
+				"--max-raft-state", "4096",
+			},
 		}
-		processes = append(processes, &clusterProcess{command: command, httpAddr: httpAddresses[id]})
+		process.start(t)
+		processes = append(processes, process)
 	}
 	t.Cleanup(func() {
 		for _, process := range processes {
-			if process.command.ProcessState == nil {
-				process.command.Process.Kill()
-				process.command.Wait()
-			}
+			process.kill()
 		}
 	})
 	return processes
+}
+
+func (process *clusterProcess) start(t *testing.T) {
+	t.Helper()
+	process.command = exec.Command(process.binary, process.arguments...)
+	process.command.Stdout, process.command.Stderr = os.Stderr, os.Stderr
+	if err := process.command.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (process *clusterProcess) kill() {
+	if process.command.ProcessState == nil {
+		process.command.Process.Kill()
+		process.command.Wait()
+	}
 }
 
 func status(address string) (kvraft.Status, error) {
@@ -140,8 +157,7 @@ func TestClusterKillLeader(t *testing.T) {
 	}
 
 	killedAt := time.Now()
-	processes[oldLeader].command.Process.Kill()
-	processes[oldLeader].command.Wait()
+	processes[oldLeader].kill()
 
 	newLeader := waitForLeader(t, processes, oldLeader)
 	t.Logf("leader %d killed, node %d elected after %v", oldLeader, newLeader, time.Since(killedAt).Round(time.Millisecond))
@@ -157,4 +173,78 @@ func TestClusterKillLeader(t *testing.T) {
 			t.Fatalf("put %d after failover: %v", number, err)
 		}
 	}
+}
+
+func httpAddressesOf(processes []*clusterProcess) []string {
+	var addresses []string
+	for _, process := range processes {
+		addresses = append(addresses, process.httpAddr)
+	}
+	return addresses
+}
+
+func putNumbered(t *testing.T, client *kvraft.RemoteStore, prefix string, count int) {
+	t.Helper()
+	for number := range count {
+		if err := client.Put([]byte(fmt.Sprintf("%s-%03d", prefix, number)), []byte(fmt.Sprint(number))); err != nil {
+			t.Fatalf("put %s-%03d: %v", prefix, number, err)
+		}
+	}
+}
+
+func expectNumbered(t *testing.T, client *kvraft.RemoteStore, prefix string, count int) {
+	t.Helper()
+	for number := range count {
+		key := fmt.Sprintf("%s-%03d", prefix, number)
+		value, err := client.Get([]byte(key))
+		if err != nil || string(value) != fmt.Sprint(number) {
+			t.Fatalf("%s = %q, %v; want %q", key, value, err, fmt.Sprint(number))
+		}
+	}
+}
+
+func TestClusterRestartFollower(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts 3 server processes")
+	}
+	processes := startCluster(t, 3)
+	leader := waitForLeader(t, processes, -1)
+	follower := (leader + 1) % 3
+	client := kvraft.NewRemoteStore(httpAddressesOf(processes))
+
+	putNumbered(t, client, "before", 50)
+	processes[follower].kill()
+	putNumbered(t, client, "while-down", 100)
+	processes[follower].start(t)
+
+	survivors := []int{leader, (leader + 2) % 3}
+	for _, id := range survivors {
+		processes[id].kill()
+	}
+	for _, id := range survivors {
+		processes[id].start(t)
+	}
+	waitForLeader(t, processes, -1)
+	expectNumbered(t, client, "before", 50)
+	expectNumbered(t, client, "while-down", 100)
+}
+
+func TestClusterRestartAll(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts 3 server processes")
+	}
+	processes := startCluster(t, 3)
+	waitForLeader(t, processes, -1)
+	client := kvraft.NewRemoteStore(httpAddressesOf(processes))
+
+	putNumbered(t, client, "key", 100)
+	for _, process := range processes {
+		process.kill()
+	}
+	for _, process := range processes {
+		process.start(t)
+	}
+	waitForLeader(t, processes, -1)
+	expectNumbered(t, client, "key", 100)
+	putNumbered(t, client, "after", 10)
 }
