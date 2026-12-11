@@ -88,6 +88,7 @@ func (transport *RPCTransport) call(ctx context.Context, peerID int, method stri
 	pending := client.Go(method, args, reply, make(chan *rpc.Call, 1))
 	select {
 	case <-ctx.Done():
+		transport.forget(peerID, client)
 		return ctx.Err()
 	case finished := <-pending.Done:
 		if finished.Error != nil {
