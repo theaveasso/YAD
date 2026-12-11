@@ -205,13 +205,19 @@ doc when Phase 2 starts. Direction only:
 
 ## Who writes the code
 
-**The author writes the core logic by hand; Claude coaches.** For each step,
-Claude prepares files, function signatures, tests and scaffolding; the author
-writes the meaningful logic (typically 10–40 lines per step: e.g. Raft vote
-handling, compaction merge, conflict detection). Plans must therefore be a
-learning sequence: small steps tied to DDIA chapters, test-first, each step
-ending with the author making a failing test pass. Expected pace: ~12–16 weeks
-for M0–M8 at ~8 h/day.
+**M0–M4:** the author wrote the core logic by hand; Claude coached (scaffolding,
+signatures, tests; the author wrote the meaningful 10–40 lines per step).
+
+**M5–M9 (decided 2026-12-11):** Claude builds each milestone end to end (plan,
+code, tests, infra, journal, post draft). The author studies and refactors the
+result afterwards, so code must stay easy to read line by line: descriptive
+names, small files, simple Go, and a journal entry per milestone that explains
+the why. Posts for these milestones say they were built with an AI coding agent
+and then studied and reviewed.
+
+**M9 scope (decided 2026-12-11):** four sub-milestones, in this order:
+M9a CDC stream, M9b follower reads with leader leases, M9c serializable
+isolation, M9d full-cluster restore from S3.
 
 ## Left to the builder
 
