@@ -82,3 +82,30 @@ func TestReadIndexOverRPC(t *testing.T) {
 		t.Fatalf("ReadIndex over RPC = %+v, %v; want index 42", reply, err)
 	}
 }
+
+type countingPersister struct {
+	*MemoryPersister
+	saves int
+}
+
+func (persister *countingPersister) Save(state []byte, snapshot []byte) error {
+	persister.saves++
+	return persister.MemoryPersister.Save(state, snapshot)
+}
+
+func TestHeartbeatWithNothingNewWritesNothingToDisk(t *testing.T) {
+	persister := &countingPersister{MemoryPersister: NewMemoryPersister()}
+	node := mustNode(NewNode(DefaultConfig(0, threePeers), nil, persister, nil))
+	node.HandleAppendEntries(AppendEntriesArgs{Term: 1, LeaderID: 1, Entries: []LogEntry{{Term: 1}}})
+	before := persister.saves
+	for range 5 {
+		node.HandleAppendEntries(AppendEntriesArgs{Term: 1, LeaderID: 1, PrevLogIndex: 1, PrevLogTerm: 1, LeaderCommit: 1})
+	}
+	if persister.saves != before {
+		t.Fatalf("5 empty heartbeats caused %d saves (each an fsync on a real disk): a ReadIndex round would cost a disk write per follower", persister.saves-before)
+	}
+	node.HandleAppendEntries(AppendEntriesArgs{Term: 1, LeaderID: 1, PrevLogIndex: 1, PrevLogTerm: 1, Entries: []LogEntry{{Term: 1}}})
+	if persister.saves != before+1 {
+		t.Fatal("a new entry was not saved")
+	}
+}

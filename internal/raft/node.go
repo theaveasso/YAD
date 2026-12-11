@@ -383,6 +383,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 		return AppendEntriesReply{Term: node.currentTerm}
 	}
 
+	logChanged := false
 	for offset, entry := range args.Entries {
 		pageIndex := args.PrevLogIndex + 1 + offset
 		if pageIndex <= node.lastIndex() {
@@ -392,8 +393,11 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 			node.truncateFrom(pageIndex)
 		}
 		node.log = append(node.log, entry)
+		logChanged = true
 	}
-	node.persist()
+	if logChanged {
+		node.persist()
+	}
 
 	lastNewIndex := args.PrevLogIndex + len(args.Entries)
 	if args.LeaderCommit > node.commitIndex {
