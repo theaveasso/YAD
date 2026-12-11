@@ -6,7 +6,8 @@ context="kind-yad"
 export PATH="$PATH:${LOCALAPPDATA:-}/Microsoft/WinGet/Links"
 
 find_leader() {
-  for pod in yad-0 yad-1 yad-2; do
+  local group="$1"
+  for pod in $(kubectl --context "$context" get pods -l "yad/role=data,yad/group=$group" -o jsonpath='{.items[*].metadata.name}'); do
     if kubectl --context "$context" exec "$pod" -- wget -qO- -T 1 localhost:8000/status 2>/dev/null | grep -q '"leader":true'; then
       echo "$pod"
       return
@@ -22,8 +23,10 @@ case "${1:-}" in
     kubectl --context "$context" delete schedule,podchaos,networkchaos -n default -l app.kubernetes.io/part-of=yad-chaos --ignore-not-found
     ;;
   kill-leader)
-    leader="$(find_leader)"
-    [ -n "$leader" ] || { echo "no leader right now" >&2; exit 1; }
+    groups=($(kubectl --context "$context" get statefulsets -l yad/role=data -o jsonpath="{.items[*].metadata.labels['yad/group']}"))
+    group="${2:-${groups[$((RANDOM % ${#groups[@]}))]}}"
+    leader="$(find_leader "$group")"
+    [ -n "$leader" ] || { echo "group $group has no leader right now" >&2; exit 1; }
     kubectl --context "$context" apply -f - <<MANIFEST
 apiVersion: chaos-mesh.org/v1alpha1
 kind: PodChaos
@@ -43,7 +46,7 @@ MANIFEST
     echo "killed leader $leader"
     ;;
   *)
-    echo "usage: $0 start|stop|kill-leader" >&2
+    echo "usage: $0 start|stop|kill-leader [group]" >&2
     exit 2
     ;;
 esac

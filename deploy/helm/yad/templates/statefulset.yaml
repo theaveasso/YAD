@@ -1,61 +1,72 @@
+{{- range $group := untilStep 1 (int (add1 $.Values.groups)) 1 }}
+{{- $name := printf "%s-g%d" (include "yad.name" $) $group }}
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ include "yad.name" . }}
+  name: {{ $name }}
   labels:
-    {{- include "yad.labels" . | nindent 4 }}
+    {{- include "yad.labels" $ | nindent 4 }}
+    yad/role: data
+    yad/group: {{ $group | quote }}
 spec:
-  serviceName: {{ include "yad.name" . }}
-  replicas: {{ .Values.replicas }}
+  serviceName: {{ include "yad.name" $ }}
+  replicas: {{ $.Values.replicas }}
   podManagementPolicy: Parallel
   selector:
     matchLabels:
-      {{- include "yad.labels" . | nindent 6 }}
+      {{- include "yad.labels" $ | nindent 6 }}
+      yad/role: data
+      yad/group: {{ $group | quote }}
   template:
     metadata:
       labels:
-        {{- include "yad.labels" . | nindent 8 }}
+        {{- include "yad.labels" $ | nindent 8 }}
+        yad/role: data
+        yad/group: {{ $group | quote }}
       annotations:
-        yad/image-id: {{ .Values.image.id | quote }}
-        {{- if .Values.s3.bucket }}
-        yad/s3-credentials-sha256: {{ printf "%s:%s" .Values.s3.accessKeyId .Values.s3.secretAccessKey | sha256sum | quote }}
+        yad/image-id: {{ $.Values.image.id | quote }}
+        {{- if $.Values.s3.bucket }}
+        yad/s3-credentials-sha256: {{ printf "%s:%s" $.Values.s3.accessKeyId $.Values.s3.secretAccessKey | sha256sum | quote }}
         {{- end }}
     spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: yad
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag }}"
           imagePullPolicy: Never
           args:
             - --id-from-hostname
-            - --peers={{ include "yad.addresses" (list . .Values.raftPort) }}
-            - --peer-http={{ include "yad.addresses" (list . .Values.httpPort) }}
-            - --http=:{{ .Values.httpPort }}
+            - --group={{ $group }}
+            - --controller={{ include "yad.controllerHTTP" $ }}
+            - --peers={{ include "yad.addresses" (list $ $.Values.raftPort $name $.Values.replicas) }}
+            - --peer-http={{ include "yad.addresses" (list $ $.Values.httpPort $name $.Values.replicas) }}
+            - --http=:{{ $.Values.httpPort }}
             - --dir=/data
-            - --max-raft-state={{ int .Values.maxRaftState }}
-            {{- if .Values.s3.bucket }}
-            - --s3-bucket={{ .Values.s3.bucket }}
-            - --s3-region={{ .Values.s3.region }}
-            {{- if .Values.s3.endpoint }}
-            - --s3-endpoint={{ .Values.s3.endpoint }}
+            - --max-raft-state={{ int $.Values.maxRaftState }}
+            {{- if $.Values.s3.bucket }}
+            - --s3-bucket={{ $.Values.s3.bucket }}
+            - --s3-region={{ $.Values.s3.region }}
+            {{- if $.Values.s3.endpoint }}
+            - --s3-endpoint={{ $.Values.s3.endpoint }}
             {{- end }}
           env:
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "yad.name" . }}-s3
+                  name: {{ include "yad.name" $ }}-s3
                   key: access-key-id
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "yad.name" . }}-s3
+                  name: {{ include "yad.name" $ }}-s3
                   key: secret-access-key
             {{- end }}
           ports:
             - name: raft
-              containerPort: {{ .Values.raftPort }}
+              containerPort: {{ $.Values.raftPort }}
             - name: http
-              containerPort: {{ .Values.httpPort }}
+              containerPort: {{ $.Values.httpPort }}
           readinessProbe:
             httpGet:
               path: /status
@@ -71,4 +82,5 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: {{ .Values.storage }}
+            storage: {{ $.Values.storage }}
+{{- end }}

@@ -44,7 +44,9 @@ tofu -chdir="$repo_root/infra/bootstrap" init -input=false >/dev/null
 tofu -chdir="$repo_root/infra/bootstrap" apply -input=false -auto-approve
 
 tofu -chdir="$repo_root/infra/main" init -input=false -reconfigure -backend-config=floci.s3.tfbackend >/dev/null
-tofu -chdir="$repo_root/infra/main" apply -input=false -auto-approve -var "yad_image_id=$image_id"
+groups="$(tofu -chdir="$repo_root/infra/main" output -raw yad_groups 2>/dev/null || true)"
+[[ "$groups" =~ ^[0-9]+$ ]] || groups=2
+tofu -chdir="$repo_root/infra/main" apply -input=false -auto-approve -var "yad_image_id=$image_id" -var "yad_groups=$groups"
 
 cat <<MESSAGE
 

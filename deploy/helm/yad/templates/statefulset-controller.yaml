@@ -1,0 +1,57 @@
+{{- $name := printf "%s-ctrl" (include "yad.name" .) }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "yad.labels" . | nindent 4 }}
+    yad/role: controller
+spec:
+  serviceName: {{ include "yad.name" . }}
+  replicas: {{ .Values.controller.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "yad.labels" . | nindent 6 }}
+      yad/role: controller
+  template:
+    metadata:
+      labels:
+        {{- include "yad.labels" . | nindent 8 }}
+        yad/role: controller
+      annotations:
+        yad/image-id: {{ .Values.image.id | quote }}
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: yad
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Never
+          args:
+            - --role=controller
+            - --id-from-hostname
+            - --peers={{ include "yad.addresses" (list . .Values.raftPort $name .Values.controller.replicas) }}
+            - --peer-http={{ include "yad.addresses" (list . .Values.httpPort $name .Values.controller.replicas) }}
+            - --http=:{{ .Values.httpPort }}
+            - --dir=/data
+          ports:
+            - name: raft
+              containerPort: {{ .Values.raftPort }}
+            - name: http
+              containerPort: {{ .Values.httpPort }}
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.controller.storage }}

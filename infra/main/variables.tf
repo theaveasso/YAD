@@ -19,6 +19,17 @@ variable "yad_image_id" {
   description = "Docker image ID of yad:dev; a new ID reloads the image into kind and rolls the pods."
 }
 
+variable "yad_groups" {
+  type        = number
+  default     = 2
+  description = "Number of YAD replica groups (3 pods each). make add-group raises it; shards move to the new group live."
+
+  validation {
+    condition     = var.yad_groups >= 1 && var.yad_groups <= 12
+    error_message = "yad_groups must be between 1 and 12 (there are 12 shards)."
+  }
+}
+
 variable "grafana_admin_password" {
   type        = string
   sensitive   = true

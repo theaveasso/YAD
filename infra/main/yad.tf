@@ -10,6 +10,10 @@ resource "helm_release" "yad" {
       value = var.yad_image_id
     },
     {
+      name  = "groups"
+      value = var.yad_groups
+    },
+    {
       name  = "s3.bucket"
       value = aws_s3_bucket.snapshots.bucket
     },

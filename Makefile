@@ -4,13 +4,16 @@ else
 BASH ?= bash
 endif
 
-.PHONY: up down chaos-start chaos-stop chaos-kill-leader
+.PHONY: up down add-group chaos-start chaos-stop chaos-kill-leader
 
 up:
 	$(BASH) scripts/up.sh
 
 down:
 	$(BASH) scripts/down.sh
+
+add-group:
+	$(BASH) scripts/groups.sh add
 
 chaos-start:
 	$(BASH) scripts/chaos.sh start

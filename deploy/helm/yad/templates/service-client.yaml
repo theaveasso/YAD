@@ -8,6 +8,7 @@ spec:
   type: NodePort
   selector:
     {{- include "yad.labels" . | nindent 4 }}
+    yad/role: data
   ports:
     - name: http
       port: {{ .Values.httpPort }}
