@@ -195,6 +195,37 @@ func (db *DB) write(entry Entry) error {
 	return nil
 }
 
+// WriteBatch applies puts and deletes with one WAL sync.
+func (db *DB) WriteBatch(puts []kv.KV, deletes [][]byte) error {
+	entries := make([]Entry, 0, len(puts)+len(deletes))
+	for _, pair := range puts {
+		if len(pair.Key) == 0 {
+			return kv.ErrEmptyKey
+		}
+		entries = append(entries, Entry{Key: pair.Key, Value: pair.Value, Kind: KindPut})
+	}
+	for _, key := range deletes {
+		if len(key) > 0 {
+			entries = append(entries, Entry{Key: key, Kind: KindDelete})
+		}
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.closed {
+		return errClosed
+	}
+	if err := db.wal.AppendBatch(entries); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		db.memtable.Set(entry)
+	}
+	if db.memtable.SizeBytes() >= db.options.MemtableBytes {
+		return db.flushLocked()
+	}
+	return nil
+}
+
 func (db *DB) Put(key, value []byte) error {
 	if len(key) == 0 {
 		return kv.ErrEmptyKey

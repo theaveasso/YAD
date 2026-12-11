@@ -140,10 +140,8 @@ func (server *Server) applyInstallShard(command Command) {
 		return
 	}
 	started := time.Now()
-	for _, pair := range command.Pairs {
-		if err := server.store.Put(pair.Key, pair.Value); err != nil {
-			panic(err)
-		}
+	if err := writeAll(server.store, command.Pairs, nil); err != nil {
+		panic(err)
 	}
 	log.Printf("group %d: installed shard %d at config %d: %d keys in %v", server.options.Group, command.Shard, command.ConfigNum, len(command.Pairs), time.Since(started).Round(time.Millisecond))
 	state.LastSequence[command.Shard] = maps.Clone(command.LastSequence)
@@ -167,10 +165,12 @@ func (server *Server) applyDeleteShard(command Command) error {
 	if err != nil {
 		panic(err)
 	}
+	keys := make([][]byte, 0, len(pairs))
 	for _, pair := range pairs {
-		if err := server.store.Delete(pair.Key); err != nil {
-			panic(err)
-		}
+		keys = append(keys, pair.Key)
+	}
+	if err := writeAll(server.store, nil, keys); err != nil {
+		panic(err)
 	}
 	state.LastSequence[command.Shard] = nil
 	state.Status[command.Shard] = shardAbsent
@@ -216,4 +216,25 @@ func (server *Server) shardForTransfer(configNum, shard int) ([]kv.KV, map[uint6
 		return nil, nil, err
 	}
 	return pairs, maps.Clone(state.LastSequence[shard]), nil
+}
+
+type batchWriter interface {
+	WriteBatch(puts []kv.KV, deletes [][]byte) error
+}
+
+func writeAll(store kv.Store, puts []kv.KV, deletes [][]byte) error {
+	if batch, ok := store.(batchWriter); ok {
+		return batch.WriteBatch(puts, deletes)
+	}
+	for _, pair := range puts {
+		if err := store.Put(pair.Key, pair.Value); err != nil {
+			return err
+		}
+	}
+	for _, key := range deletes {
+		if err := store.Delete(key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

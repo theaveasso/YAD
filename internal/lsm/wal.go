@@ -51,6 +51,28 @@ func (w *WAL) Append(entry Entry) error {
 	return nil
 }
 
+// AppendBatch writes several entries and syncs once at the end.
+func (w *WAL) AppendBatch(entries []Entry) error {
+	if w.failed != nil {
+		return fmt.Errorf("lsm: WAL unusable after earlier failure: %w", w.failed)
+	}
+	var records []byte
+	for _, entry := range entries {
+		records = append(records, encodeWALRecord(entry)...)
+	}
+	if _, err := w.logFile.Write(records); err != nil {
+		w.failed = err
+		return err
+	}
+	if w.syncEvery {
+		if err := w.logFile.Sync(); err != nil {
+			w.failed = err
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *WAL) Close() error {
 	syncErr := w.logFile.Sync()
 	closeErr := w.logFile.Close()
