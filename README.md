@@ -158,7 +158,7 @@ curl localhost:8080/status                         # this pod's group, config nu
 kubectl --context kind-yad exec yad-ctrl-0 -- wget -qO- localhost:8000/ctrl/query   # newest config
 ```
 
-![make add-group under load: a fourth group joins, each group goes from 4 shards to 3, requests keep flowing](docs/images/shards-move.gif)
+![make add-group under load: a third group joins, the split goes from 6/6 to 4/4/4, requests keep flowing](docs/images/shards-move.gif)
 
 | Step | What happens |
 |---|---|

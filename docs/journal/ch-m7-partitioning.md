@@ -14,6 +14,7 @@
 | 2 | 3 → 4 | 3 → 4 | 3 | 3, 9, 11 | 30 s | 36 s | 3688 | 0 | ok | 31 / 31 |
 | 3 (fresh `make up`) | 2 → 3 | 2 → 3 | 4 | 4, 5, 10, 11 | 36 s | 37 s | 3202 | 1 | ok | 41 / 41 |
 | 4 (same cluster, whole suite) | 3 → 4 | 3 → 4 | 3 | 3, 9, 11 | 27 s | 34 s | 3758 | 0 | ok | 36 / 36 |
+| 5 (fresh `make up`, final code, whole suite) | 2 → 3 | 2 → 3 | 4 | 4, 5, 10, 11 | 37 s | 39 s | 3717 | 0 | ok | 37 / 37 |
 
 Most of "add → settled" is OpenTofu and Helm (refresh, roll out 3 new pods, wait until they're ready). Once the new pods are up, the shards themselves move in about a second: in the 9-process test without Kubernetes, start of group 2 → 6 shards moved and served took **1.0 s**. Every acknowledged marker write (120 per run) was read back.
 
@@ -23,7 +24,7 @@ Most of "add → settled" is OpenTofu and Helm (refresh, roll out 3 new pods, wa
 - Every earlier e2e test (leader pod deleted, restart all, wiped node restores from S3, linearizable under Chaos Mesh) passes on the sharded cluster.
 - In-process, without Kubernetes: 3 groups join, one leaves, rejoins, and a shard is moved by hand while a nemesis crashes and partitions nodes inside the groups; the checker says `ok` (500–2000 operations per run). The same scenario with the duplicate table **not** moved with the shard is caught by the checker as illegal.
 
-![make add-group under load: a fourth group joins and the stacked shards panel goes from 4/4/4 to 3/3/3/3](../images/shards-move.gif)
+![make add-group under load: group 3 joins and the stacked shards panel goes from 6/6 to 4/4/4](../images/shards-move.gif)
 
 ```mermaid
 flowchart LR
@@ -249,6 +250,7 @@ M7 always writes timestamp 0 (one version per key). The spec asked for the forma
 | The "shards moving" panel stayed flat at 0 | A shard moves in well under a second, between two 5 s scrapes, so Prometheus never saw a shard mid-move | Plot how many shards each group has received (a counter only goes up, so a scrape can't miss it) |
 | The M5 process test `TestClusterWipedNodeRestoresFromS3` timed out waiting for `yad_raft_last_applied` | It looked for the unlabelled metric name; M7 added `{group="1"}`. CI runs only the short tests, so it didn't notice | The test asks for the labelled name |
 | Review finding, not a failure: one wiped controller disk plus one lagging controller replica could elect a leader that never saw the newest config | M5 closed this hole for data pods with the S3 "initialised" marker, but the controller started without S3 | The controller uses the same marker under `controller/`; an empty controller disk waits for the leader instead of voting |
+| Installing one shard took 1.2–1.5 s (98–113 keys), measured from the new pods' logs | One LSM `Put` per key, and every `Put` syncs the write-ahead log: ~12 ms × 100 keys, inside the apply loop, so the group's other writes waited too (the same for deleting the old copy) | `lsm.WriteBatch`: all of a shard's keys in one WAL write and one sync. Now **13–15 ms** per shard |
 | `make add-group` failed in the fresh-cluster run: `could not query provider registry … request canceled` | `scripts/groups.sh` ran `tofu init` every time, which asks the internet for the provider versions even though they're installed | Skip `init` when `infra/main` is already initialised (`make up` always did it) |
 | Test-only: `parse "http://…/kv/k\b\x00": invalid control character in URL` | My helper that finds a key in a given shard built keys from raw bytes | Readable keys (`shard-key-<n>`) |
 
@@ -259,7 +261,7 @@ M7 always writes timestamp 0 (one version per key). The spec asked for the forma
 - **No `remove-group`.** The controller has Leave and the in-process tests move shards off a leaving group, but the cluster has no drain-and-scale-down command (it would need a "the group is empty" check and S3/disk cleanup). Each run of `TestE2EAddNodeShardsMoveLive` adds a group (3 pods); `make down && make up` goes back to two.
 - **The controller doesn't snapshot.** Its log only grows with joins, leaves and moves, so that's fine for years of normal use. It does use M5's S3 marker (`controller/initialised`): a controller pod that comes back on an empty disk refuses to vote until a leader has caught it up, so one wiped disk plus one lagging replica can't elect a leader that has forgotten a committed config. Losing two controller disks at once still loses the configs (there's no controller snapshot in S3 to restore from).
 - **A group that is slow to hand a shard over holds up every later config** for the groups involved: groups apply configs one at a time.
-- **Moving a shard copies it inside one Raft entry**, and installs it one key at a time (each LSM write syncs to disk). Fine at these sizes (a few hundred KB per shard); a big shard would want streaming and a batched write.
+- **Moving a shard copies it inside one Raft entry** (installed with one LSM batch, one disk sync). Fine at these sizes (about 100 keys, ~100 KB per shard); a big shard would want streaming in chunks.
 - **The shard transfer endpoints are open** like the rest of the API: anything that can reach a pod could ask for a shard's data (there is no authentication anywhere in YAD yet).
 - **No cross-shard anything**: no transactions or scans across shards (cross-shard transactions are an M9+ item).
 - **Next (M8): MVCC and snapshot isolation** inside a shard, using the timestamp slot in the storage key.
