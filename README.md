@@ -261,6 +261,37 @@ An M7 cluster's data has no version headers and keys with `{braces}` hash to a
 different shard, so move to M8 with `make down && make up`. An M8 server refuses to
 start on an M7 Raft snapshot (`ErrStorageFormat`) instead of misreading it.
 
+### Change stream (CDC)
+
+Every committed write (a plain put or delete, or a whole transaction) is also an
+**event** in its shard's change feed. An event's **position** is its commit
+timestamp, so a shard's feed is numbered 1, 2, 3, … with no gaps, and it moves
+with the shard. A consumer keeps one position per shard and asks for what came
+after it; after a disconnect it asks again from the same position and gets every
+event once.
+
+```sh
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --watch all              # tail every shard from now
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --watch 5 --from snapshot # keys at a position, then the tail
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --watch 5 --from 0        # replay the feed (resyncs if trimmed)
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo cdc               # a count of orders per status, built from the stream
+```
+
+| HTTP | What it does |
+|---|---|
+| `GET /changes/S?after=P&limit=N&wait=MS&consumer=NAME` | events of shard S after position P, waiting up to 1 s for the first one: `{"shard","events":[{"ts","txn","writes":[{"key","value","delete"}]}],"clock","floor"}`; **410** if P is older than the feed keeps |
+| `GET /changes/S/snapshot?at=T&after=KEY&limit=N` | the shard's keys as they were at position T (default: now), paged by key; 410 if T is older than the version watermark |
+
+The feed keeps events for at least 2 minutes (`ChangeRetention`), and never trims
+past the version watermark, so the way back from a 410 always works: read a
+snapshot at T, then follow the feed after T. The Go client does this for you
+(`RemoteStore.FollowShard`). Metrics: `yad_cdc_events_sent_total`,
+`yad_cdc_consumer_lag{consumer,shard}` (for requests that name a consumer),
+`yad_cdc_feed_trimmed_total`; dashboard panels "CDC events sent" and "CDC consumer
+lag". Positions of different shards are unrelated: there is no order across shards.
+M9a snapshots carry the feed (format 9), and an M8 snapshot is refused: move with
+`make down && make up`.
+
 The first `make up` downloads about 1â€“2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
 change the `kube-prometheus-stack` version, update

@@ -282,7 +282,7 @@ func TestCDCMetrics(t *testing.T) {
 	response.Body.Close()
 	for _, want := range []string{
 		`yad_cdc_events_sent_total{group="1"} 1`,
-		`yad_cdc_consumer_lag{group="1",consumer="dashboard",shard="` + strconv.Itoa(taggedShard()) + `"} 1`,
+		`yad_cdc_consumer_lag{group="1",consumer="dashboard",shard="` + strconv.Itoa(taggedShard()) + `"} 2`,
 		`yad_cdc_feed_trimmed_total{group="1"} 0`,
 	} {
 		if !strings.Contains(string(body), want) {

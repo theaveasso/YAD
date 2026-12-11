@@ -50,7 +50,7 @@ func (server *Server) writeFeedMetrics(writer io.Writer, groupLabel string) {
 func (lags *consumerLags) writePrometheus(writer io.Writer, groupLabel string) {
 	lags.mu.Lock()
 	defer lags.mu.Unlock()
-	metrics.WriteGaugeHeader(writer, "yad_cdc_consumer_lag", "Events a named change-feed consumer is behind its shard's clock, as of its last read on this node.")
+	metrics.WriteGaugeHeader(writer, "yad_cdc_consumer_lag", "Events a named change-feed consumer was behind its shard's clock when it last asked this node for more.")
 	keys := make([]consumerShard, 0, len(lags.lags))
 	for key, sample := range lags.lags {
 		if time.Since(sample.seen) > consumerForgottenAfter {

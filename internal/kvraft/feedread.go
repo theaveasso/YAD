@@ -215,11 +215,7 @@ func (server *Server) readFeed(ctx context.Context, command Command) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	position := command.After
-	if count := len(batch.Events); count > 0 {
-		position = batch.Events[count-1].Ts
-	}
 	server.eventsSent.Add(int64(len(batch.Events)))
-	server.consumers.record(command.Consumer, command.Shard, batch.Clock-min(position, batch.Clock))
+	server.consumers.record(command.Consumer, command.Shard, batch.Clock-min(command.After, batch.Clock))
 	return json.Marshal(batch)
 }
