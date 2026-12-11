@@ -18,14 +18,15 @@ type KVClient interface {
 }
 
 type KVWorkload struct {
-	Keys  int
-	Pause time.Duration
+	Keys      int
+	KeyPrefix string
+	Pause     time.Duration
 }
 
 // RunKVWorkload sends random puts, deletes and gets until ctx ends and records each one.
 func RunKVWorkload(ctx context.Context, clientNumber int, client KVClient, workload KVWorkload, recorder *Recorder) {
 	for operationNumber := 0; ctx.Err() == nil; operationNumber++ {
-		key := fmt.Sprintf("key%d", rand.IntN(workload.Keys))
+		key := fmt.Sprintf("%skey%d", workload.KeyPrefix, rand.IntN(workload.Keys))
 		operation := Operation{ClientID: clientNumber, Call: recorder.Now()}
 		switch roll := rand.IntN(10); {
 		case roll < 4:

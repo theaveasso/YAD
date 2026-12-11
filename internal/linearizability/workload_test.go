@@ -3,6 +3,7 @@ package linearizability
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -104,5 +105,16 @@ func TestRecorderClockOnlyMovesForward(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	if second := recorder.Now(); second <= first {
 		t.Fatalf("Now went from %d to %d", first, second)
+	}
+}
+
+func TestWorkloadKeysCarryThePrefix(t *testing.T) {
+	recorder := NewRecorder()
+	store := &lockedMap{values: map[string]string{}}
+	runFor(20*time.Millisecond, []KVClient{store}, KVWorkload{Keys: 3, KeyPrefix: "run7-", Pause: time.Millisecond}, recorder)
+	for _, operation := range recorder.History() {
+		if key := operation.Input.(KVInput).Key; !strings.HasPrefix(key, "run7-") {
+			t.Fatalf("key %q does not start with the run's prefix", key)
+		}
 	}
 }
