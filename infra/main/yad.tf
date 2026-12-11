@@ -34,5 +34,5 @@ resource "helm_release" "yad" {
     }
   ]
 
-  depends_on = [helm_release.monitoring, terraform_data.load_image]
+  depends_on = [helm_release.monitoring, terraform_data.load_image, terraform_data.floci_network]
 }

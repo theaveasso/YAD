@@ -23,6 +23,10 @@ for attempt in $(seq 1 60); do
   sleep 1
 done
 
+if kind get clusters 2>/dev/null | grep -qx yad; then
+  bash "$repo_root/scripts/connect-floci.sh"
+fi
+
 echo "downloading monitoring images once (cached for every later make up)"
 platform="linux/$(docker version --format '{{.Server.Arch}}')"
 while read -r image; do

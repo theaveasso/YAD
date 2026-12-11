@@ -41,7 +41,7 @@ resource "terraform_data" "floci_network" {
 
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
-    command     = "docker network connect kind floci 2>/dev/null || true"
+    command     = "bash ../../scripts/connect-floci.sh"
   }
 }
 
