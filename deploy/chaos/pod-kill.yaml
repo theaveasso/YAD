@@ -1,0 +1,20 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: yad-pod-kill
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: yad-chaos
+spec:
+  schedule: "@every 25s"
+  type: PodChaos
+  historyLimit: 3
+  concurrencyPolicy: Forbid
+  podChaos:
+    action: pod-kill
+    mode: one
+    gracePeriod: 0
+    selector:
+      namespaces: [default]
+      labelSelectors:
+        app.kubernetes.io/name: yad

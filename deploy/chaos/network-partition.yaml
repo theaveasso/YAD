@@ -1,0 +1,27 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: yad-network-partition
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: yad-chaos
+spec:
+  schedule: "@every 30s"
+  type: NetworkChaos
+  historyLimit: 3
+  concurrencyPolicy: Forbid
+  networkChaos:
+    action: partition
+    mode: one
+    selector:
+      namespaces: [default]
+      labelSelectors:
+        app.kubernetes.io/name: yad
+    direction: both
+    target:
+      mode: all
+      selector:
+        namespaces: [default]
+        labelSelectors:
+          app.kubernetes.io/name: yad
+    duration: "8s"

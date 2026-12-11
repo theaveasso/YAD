@@ -27,13 +27,15 @@ if kind get clusters 2>/dev/null | grep -qx yad; then
   bash "$repo_root/scripts/connect-floci.sh"
 fi
 
-echo "downloading monitoring images once (cached for every later make up)"
+echo "downloading monitoring and chaos images once (cached for every later make up)"
 platform="linux/$(docker version --format '{{.Server.Arch}}')"
-while read -r image; do
-  image="${image%$'\r'}"
-  [ -n "$image" ] || continue
-  docker image inspect --platform "$platform" "$image" >/dev/null 2>&1 || docker pull -q --platform "$platform" "$image"
-done < "$repo_root/infra/main/monitoring-images.txt"
+for image_list in "$repo_root"/infra/main/*-images.txt; do
+  while read -r image; do
+    image="${image%$'\r'}"
+    [ -n "$image" ] || continue
+    docker image inspect --platform "$platform" "$image" >/dev/null 2>&1 || docker pull -q --platform "$platform" "$image"
+  done < "$image_list"
+done
 
 docker build -t yad:dev "$build_context"
 image_id="$(docker image inspect yad:dev --format '{{.Id}}')"

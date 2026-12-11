@@ -1,0 +1,12 @@
+controllerManager:
+  replicaCount: 1
+
+chaosDaemon:
+  runtime: containerd
+  socketPath: /run/containerd/containerd.sock
+
+dashboard:
+  create: false
+
+dnsServer:
+  create: false

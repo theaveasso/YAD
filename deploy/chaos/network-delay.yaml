@@ -1,0 +1,31 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: Schedule
+metadata:
+  name: yad-network-delay
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: yad-chaos
+spec:
+  schedule: "@every 40s"
+  type: NetworkChaos
+  historyLimit: 3
+  concurrencyPolicy: Forbid
+  networkChaos:
+    action: delay
+    mode: one
+    selector:
+      namespaces: [default]
+      labelSelectors:
+        app.kubernetes.io/name: yad
+    delay:
+      latency: "20ms"
+      jitter: "10ms"
+      correlation: "0"
+    direction: to
+    target:
+      mode: all
+      selector:
+        namespaces: [default]
+        labelSelectors:
+          app.kubernetes.io/name: yad
+    duration: "10s"
