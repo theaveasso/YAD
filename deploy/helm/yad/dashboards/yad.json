@@ -14,6 +14,142 @@
   },
   "panels": [
     {
+      "id": 20,
+      "title": "Shards served per group",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count by (group) (max by (group, shard) (yad_shard_serving) == 1)",
+          "legendFormat": "group {{group}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 20
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "interval": "5s"
+    },
+    {
+      "id": 21,
+      "title": "Shards moving (pulling, handed off, confirming)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (group) (max by (group, status) (yad_shards{status!=\"serving\"}))",
+          "legendFormat": "group {{group}}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 20
+          }
+        },
+        "overrides": []
+      },
+      "options": {},
+      "interval": "5s"
+    },
+    {
+      "id": 22,
+      "title": "Shard config number",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(yad_controller_config_number)",
+          "legendFormat": "config",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "interval": "5s"
+    },
+    {
       "id": 1,
       "title": "Which pod is the leader",
       "type": "state-timeline",
@@ -23,7 +159,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 8,
         "w": 18,
         "h": 6
       },
@@ -80,7 +216,7 @@
     },
     {
       "id": 9,
-      "title": "Leaders in the newest term (should be 1)",
+      "title": "Leaders in each group's newest term (should be 1)",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -88,7 +224,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 0,
+        "y": 8,
         "w": 6,
         "h": 6
       },
@@ -98,8 +234,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count((yad_raft_is_leader == 1) and on (pod, instance) (yad_raft_term == scalar(max(yad_raft_term)))) or vector(0)",
-          "legendFormat": "leaders",
+          "expr": "count by (group) ((yad_raft_is_leader == 1) and on (pod, instance, group) (yad_raft_term == on (group) group_left max by (group) (yad_raft_term)))",
+          "legendFormat": "group {{group}}",
           "refId": "A"
         }
       ],
@@ -150,7 +286,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 6,
+        "y": 14,
         "w": 12,
         "h": 8
       },
@@ -184,7 +320,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 6,
+        "y": 14,
         "w": 12,
         "h": 8
       },
@@ -218,7 +354,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 22,
         "w": 12,
         "h": 8
       },
@@ -252,7 +388,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 14,
+        "y": 22,
         "w": 12,
         "h": 8
       },
@@ -295,7 +431,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 30,
         "w": 12,
         "h": 8
       },
@@ -329,7 +465,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 22,
+        "y": 30,
         "w": 12,
         "h": 8
       },
