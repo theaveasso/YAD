@@ -141,6 +141,9 @@ func (cluster *shardedCluster) start(group *shardedGroup, id int) {
 	options.Group = group.gid
 	options.Controller = shardctrl.NewClient(cluster.controllerAddresses)
 	options.GroupServers = group.addresses
+	if options.InternalToken == "" {
+		options.InternalToken = testInternalToken
+	}
 	store := memstore.New()
 	server := NewServer(node, store, applyCh, group.persisters[id], options)
 	handler := NewHTTPHandler(server, id, group.peerHTTP)
@@ -164,6 +167,24 @@ func (cluster *shardedCluster) crash(group *shardedGroup, id int) {
 func (cluster *shardedCluster) restart(group *shardedGroup, id int) {
 	cluster.start(group, id)
 	group.network.Connect(id)
+}
+
+func (group *shardedGroup) hang(t *testing.T, id int, matches func(*http.Request) bool) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	inner := group.handlers[id]
+	group.handlers[id] = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if matches(request) {
+			select {
+			case <-request.Context().Done():
+			case <-release:
+			}
+			return
+		}
+		inner.ServeHTTP(response, request)
+	})
 }
 
 func (group *shardedGroup) isCrashed(id int) bool {

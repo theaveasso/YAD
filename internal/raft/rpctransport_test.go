@@ -143,3 +143,34 @@ func TestRPCTransportKeepsTheConnectionToASlowButAlivePeer(t *testing.T) {
 		t.Fatalf("the peer saw %d connections, want 1: a slow answer must not cost the connection (a big AppendEntries or InstallSnapshot would be cut off mid-transfer)", count)
 	}
 }
+
+type alwaysSlowAppend struct {
+	answeringHandler
+}
+
+func (alwaysSlowAppend) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
+	time.Sleep(150 * time.Millisecond)
+	return AppendEntriesReply{Term: args.Term, Success: true}
+}
+
+func TestRPCTransportCountsLateRepliesAsHeard(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &countingListener{Listener: inner}
+	defer listener.Close()
+	go ServeRPC(listener, alwaysSlowAppend{})
+
+	transport := NewRPCTransport(map[int]string{1: listener.Addr().String()})
+	transport.silenceLimit = time.Second
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		transport.AppendEntries(ctx, 1, AppendEntriesArgs{Term: 3})
+		cancel()
+	}
+	if count := listener.accepted.Load(); count != 1 {
+		t.Fatalf("the peer saw %d connections, want 1: it answers every call, only 50 ms after the caller stopped waiting", count)
+	}
+}

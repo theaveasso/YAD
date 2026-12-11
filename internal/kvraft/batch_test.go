@@ -54,3 +54,40 @@ func TestWriteAllFallsBackToSingleWrites(t *testing.T) {
 		t.Fatalf("a = %q", value)
 	}
 }
+
+type singleWriteCountingStore struct {
+	batchCountingStore
+	singleWrites int
+}
+
+func (store *singleWriteCountingStore) Put(key, value []byte) error {
+	store.singleWrites++
+	return store.batchCountingStore.Put(key, value)
+}
+
+func (store *singleWriteCountingStore) Delete(key []byte) error {
+	store.singleWrites++
+	return store.batchCountingStore.Delete(key)
+}
+
+func TestRestoreSnapshotWritesOneBatch(t *testing.T) {
+	source := memstore.New()
+	for number := range 50 {
+		source.Put(storageKey(number%12, []byte{byte(number)}, 0), []byte("value"))
+	}
+	snapshot, err := encodeSnapshot(source, groupState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := &singleWriteCountingStore{batchCountingStore: batchCountingStore{Store: memstore.New()}}
+	target.batchCountingStore.Put([]byte("stale"), []byte("x"))
+	if _, err := restoreSnapshot(target, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if target.batches != 1 || target.singleWrites != 0 {
+		t.Fatalf("restore used %d batches and %d single writes, want 1 and 0", target.batches, target.singleWrites)
+	}
+	if _, err := target.Get([]byte("stale")); err != kv.ErrNotFound {
+		t.Fatalf("stale key survived the restore: %v", err)
+	}
+}

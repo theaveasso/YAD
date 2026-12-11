@@ -21,8 +21,7 @@ variable "yad_image_id" {
 
 variable "yad_groups" {
   type        = number
-  default     = 2
-  description = "Number of YAD replica groups (3 pods each). make add-group raises it; shards move to the new group live."
+  description = "Number of YAD replica groups (3 pods each). No default: scripts/tofu.sh reads the current count from the state, make up starts at 2, make add-group adds one. A smaller number would delete groups that still own shards."
 
   validation {
     condition     = var.yad_groups >= 1 && var.yad_groups <= 12
@@ -57,4 +56,10 @@ variable "snapshot_secret_access_key" {
   type        = string
   sensitive   = true
   description = "S3 secret for the YAD pods, from FLOCI_SECRET_ACCESS_KEY in .env."
+}
+
+variable "yad_internal_token" {
+  type        = string
+  sensitive   = true
+  description = "Shared secret for shard transfers between YAD groups, from YAD_INTERNAL_TOKEN in .env."
 }

@@ -49,7 +49,7 @@ func forwarderFor(request *http.Request, body []byte) forwarder {
 
 		response, err := forwardClient.Do(forwarded)
 		if err != nil {
-			if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.Canceled) {
 				return cancelledAnswer(err)
 			}
 			var networkError *net.OpError

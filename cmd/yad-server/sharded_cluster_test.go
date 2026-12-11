@@ -31,12 +31,13 @@ func TestShardedProcessesMoveShardsToANewGroup(t *testing.T) {
 	controllers := startClusterWith(t, 3, []string{"--role", "controller"}, nil)
 	controllerFlag := "--controller=" + strings.Join(httpAddressesOf(controllers), ",")
 
-	first := startClusterWith(t, 3, []string{"--group", "1", controllerFlag}, nil)
+	token := []string{"YAD_INTERNAL_TOKEN=test-internal-token"}
+	first := startClusterWith(t, 3, []string{"--group", "1", controllerFlag}, token)
 	waitForShards(t, first, 1, 12)
 	client := kvraft.NewRemoteStore(httpAddressesOf(first))
 	putNumbered(t, client, "sharded", 60)
 
-	second := startClusterWith(t, 3, []string{"--group", "2", controllerFlag}, nil)
+	second := startClusterWith(t, 3, []string{"--group", "2", controllerFlag}, token)
 	started := time.Now()
 	secondStatus := waitForShards(t, second, 2, 6)
 	firstStatus := waitForShards(t, first, 2, 6)

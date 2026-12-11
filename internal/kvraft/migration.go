@@ -26,6 +26,7 @@ type ShardTransport interface {
 const (
 	migrationInterval = 100 * time.Millisecond
 	migrationTimeout  = 2 * time.Second
+	shardStepTimeout  = 4 * time.Second
 	reproposeAfter    = time.Second
 )
 
@@ -60,13 +61,11 @@ func (server *Server) runMigration(stop <-chan struct{}) {
 		if !server.IsLeader() {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
-		server.migrateOnce(ctx, proposedAt)
-		cancel()
+		server.migrateOnce(proposedAt)
 	}
 }
 
-func (server *Server) migrateOnce(ctx context.Context, proposedAt map[string]time.Time) {
+func (server *Server) migrateOnce(proposedAt map[string]time.Time) {
 	for key, at := range proposedAt {
 		if time.Since(at) >= reproposeAfter {
 			delete(proposedAt, key)
@@ -74,6 +73,8 @@ func (server *Server) migrateOnce(ctx context.Context, proposedAt map[string]tim
 	}
 	view := server.migrationView()
 	if view.settled {
+		ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
+		defer cancel()
 		server.joinIfNew(ctx, view)
 		if next, err := server.options.Controller.Query(ctx, view.current.Num+1); err == nil {
 			server.proposeOnce(proposedAt, Command{Operation: OperationReconfigure, Config: next, ConfigNum: next.Num})
@@ -87,7 +88,9 @@ func (server *Server) migrateOnce(ctx context.Context, proposedAt map[string]tim
 			if recentlyProposed(proposedAt, OperationInstallShard, view.current.Num, shard) {
 				continue
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), shardStepTimeout)
 			pairs, lastSequence, err := server.options.ShardTransport.FetchShard(ctx, previousOwner, view.current.Num, shard)
+			cancel()
 			if err == nil {
 				server.proposeOnce(proposedAt, Command{Operation: OperationInstallShard, ConfigNum: view.current.Num, Shard: shard, Pairs: pairs, LastSequence: lastSequence})
 			}
@@ -95,7 +98,10 @@ func (server *Server) migrateOnce(ctx context.Context, proposedAt map[string]tim
 			if recentlyProposed(proposedAt, OperationShardConfirmed, view.current.Num, shard) {
 				continue
 			}
-			if err := server.options.ShardTransport.DeleteShard(ctx, previousOwner, view.current.Num, shard); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), shardStepTimeout)
+			err := server.options.ShardTransport.DeleteShard(ctx, previousOwner, view.current.Num, shard)
+			cancel()
+			if err == nil {
 				server.proposeOnce(proposedAt, Command{Operation: OperationShardConfirmed, ConfigNum: view.current.Num, Shard: shard})
 			}
 		}

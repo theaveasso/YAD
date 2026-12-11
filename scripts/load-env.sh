@@ -21,7 +21,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   export "$name=$value"
 done < "$env_file"
 
-for required in GRAFANA_ADMIN_PASSWORD FLOCI_ACCESS_KEY_ID FLOCI_SECRET_ACCESS_KEY; do
+for required in GRAFANA_ADMIN_PASSWORD FLOCI_ACCESS_KEY_ID FLOCI_SECRET_ACCESS_KEY YAD_INTERNAL_TOKEN; do
   if [ -z "${!required:-}" ]; then
     echo "$env_file: $required is empty" >&2
     exit 1

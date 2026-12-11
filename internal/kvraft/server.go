@@ -40,6 +40,8 @@ type ServerOptions struct {
 	GroupServers []string
 	// ShardTransport fetches and deletes shards on other groups; required with a Controller.
 	ShardTransport ShardTransport
+	// InternalToken must accompany shard transfers between groups; empty refuses them all.
+	InternalToken string
 
 	unsafeLocalReads    bool
 	dropMovedDuplicates bool
@@ -79,7 +81,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
-			server.options.ShardTransport = NewHTTPShardTransport()
+			server.options.ShardTransport = NewHTTPShardTransport(server.options.InternalToken)
 		}
 		server.stopMigration = make(chan struct{})
 		go server.runMigration(server.stopMigration)

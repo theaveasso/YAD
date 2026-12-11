@@ -44,15 +44,23 @@ func (client *Client) Move(ctx context.Context, shard, gid int) error {
 // Query returns config num from the first replica that has applied it.
 func (client *Client) Query(ctx context.Context, num int) (Config, error) {
 	for _, address := range client.addresses {
-		if config, err := client.queryOne(ctx, address, num); err == nil {
+		replicaCtx, cancel := context.WithTimeout(ctx, latestReplicaTimeout)
+		config, err := client.queryOne(replicaCtx, address, num)
+		cancel()
+		if err == nil {
 			return config, nil
 		}
 	}
 	return Config{}, fmt.Errorf("%w: %d", ErrNoConfig, num)
 }
 
-// Latest asks every replica for its newest config and returns the highest-numbered answer.
+const latestReplicaTimeout = 500 * time.Millisecond
+
+// Latest asks every replica for its newest config and returns the highest-numbered answer
+// once a majority has answered, or once every replica has answered or timed out.
 func (client *Client) Latest(ctx context.Context) (Config, error) {
+	ctx, cancel := context.WithTimeout(ctx, latestReplicaTimeout)
+	defer cancel()
 	answers := make(chan Config, len(client.addresses))
 	for _, address := range client.addresses {
 		go func() {
@@ -63,10 +71,20 @@ func (client *Client) Latest(ctx context.Context) (Config, error) {
 			answers <- config
 		}()
 	}
+	majority := len(client.addresses)/2 + 1
 	newest := Config{Num: -1}
+	answered := 0
 	for range client.addresses {
-		if answer := <-answers; answer.Num > newest.Num {
+		answer := <-answers
+		if answer.Num < 0 {
+			continue
+		}
+		answered++
+		if answer.Num > newest.Num {
 			newest = answer
+		}
+		if answered >= majority {
+			break
 		}
 	}
 	if newest.Num < 0 {

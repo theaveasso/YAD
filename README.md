@@ -153,7 +153,7 @@ The controller is a 3-pod Raft group too; it keeps numbered configurations
 when a group joins or leaves.
 
 ```sh
-make add-group     # adds yad-g3-0..2; its leader joins the controller, shards move to it live
+make add-group     # adds ONE group per run (yad-g3-0..2, then yad-g4-...); its leader joins the controller, shards move to it live
 curl localhost:8080/status                         # this pod's group, config number, shards it serves
 kubectl --context kind-yad exec yad-ctrl-0 -- wget -qO- localhost:8000/ctrl/query   # newest config
 ```
@@ -190,6 +190,33 @@ The controller keeps no snapshots; it uses S3 only for its "has committed" marke
 (`controller/initialised`), so an empty controller disk waits for the leader
 instead of voting, like a data node.
 
+The group count lives in the OpenTofu state (`yad_groups`, no default).
+`scripts/tofu.sh` reads it from there, so a plain `bash scripts/tofu.sh apply`
+keeps every group; lowering it by hand would delete groups that still own shards.
+
+Groups move shards to each other over `/internal/shards/*`, which refuses any
+request without the shared token `YAD_INTERNAL_TOKEN` (from `.env`, handed to the
+pods as a Kubernetes Secret).
+
+**If two controller disks are lost at once.** The two empty controller pods
+see the marker and refuse to vote until a leader has caught them up, and one pod
+alone can't be a leader, so the controller stops (data groups keep serving the
+shards they have; only `make add-group` stalls). To recover from the surviving disk:
+
+```sh
+source scripts/floci-env.sh
+aws --endpoint-url http://localhost:4566 s3 rm s3://yad-snapshots/controller/initialised
+kubectl --context kind-yad delete pvc data-yad-ctrl-<a> data-yad-ctrl-<b>   # the two lost ones
+kubectl --context kind-yad delete pod yad-ctrl-<a> yad-ctrl-<b>
+```
+
+The fresh pods vote again, the surviving pod (it has the longest log) becomes
+leader and copies every config to them, and the marker is written again.
+Before the next `make add-group`, check that `/ctrl/query` on a controller pod
+returns a config number at least as high as every group's `configNum` in
+`/status`; if it is lower (the survivor had missed the newest config), or all
+three disks are gone, the configs are lost: `make down && make up`.
+
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
 change the `kube-prometheus-stack` version, update
@@ -197,7 +224,7 @@ change the `kube-prometheus-stack` version, update
 
 **Credentials:** none are in the code. Every infrastructure secret comes from
 `.env` (git-ignored, excluded from Docker builds; see `.env.example`): the Grafana
-admin password and Floci's login. The scripts read `.env` line by line without
+admin password, Floci's login and the token the groups use to move shards. The scripts read `.env` line by line without
 executing it and stop with a clear message if a value is missing. Changing the
 password in `.env` and running `make up` again restarts Grafana with the new one.
 Floci's login replaces any AWS login in your shell, so real keys are never sent

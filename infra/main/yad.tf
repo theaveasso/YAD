@@ -35,6 +35,10 @@ resource "helm_release" "yad" {
     {
       name  = "s3.secretAccessKey"
       value = var.snapshot_secret_access_key
+    },
+    {
+      name  = "internalToken"
+      value = var.yad_internal_token
     }
   ]
 

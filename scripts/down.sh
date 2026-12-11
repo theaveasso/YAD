@@ -6,7 +6,7 @@ source "$repo_root/scripts/floci-env.sh"
 export PATH="$PATH:${LOCALAPPDATA:-}/Microsoft/WinGet/Links"
 
 if [ -n "$(docker ps -q --filter name=^floci$)" ]; then
-  tofu -chdir="$repo_root/infra/main" destroy -input=false -auto-approve -var "yad_image_id=down" \
+  tofu -chdir="$repo_root/infra/main" destroy -input=false -auto-approve -var "yad_image_id=down" -var "yad_groups=1" \
     || kind delete cluster --name yad
 else
   kind delete cluster --name yad

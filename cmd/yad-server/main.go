@@ -171,6 +171,10 @@ func run(settings nodeSettings) error {
 	}
 	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group}
 	if settings.controller != "" {
+		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")
+		if options.InternalToken == "" {
+			return errors.New("--controller is set but YAD_INTERNAL_TOKEN is empty: groups need it to move shards between them")
+		}
 		options.Controller = shardctrl.NewClient(strings.Split(settings.controller, ","))
 		for _, peerID := range resolved.peerIDs {
 			options.GroupServers = append(options.GroupServers, resolved.httpAddresses[peerID])

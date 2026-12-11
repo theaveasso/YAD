@@ -103,6 +103,7 @@ func (transport *RPCTransport) call(ctx context.Context, peerID int, method stri
 	pending := client.Go(method, args, reply, make(chan *rpc.Call, 1))
 	select {
 	case <-ctx.Done():
+		go transport.noteLateReply(peerID, pending)
 		if transport.silentTooLong(peerID) {
 			transport.forget(peerID, client)
 		}
@@ -114,6 +115,12 @@ func (transport *RPCTransport) call(ctx context.Context, peerID int, method stri
 		}
 		transport.heardFrom(peerID)
 		return nil
+	}
+}
+
+func (transport *RPCTransport) noteLateReply(peerID int, pending *rpc.Call) {
+	if finished := <-pending.Done; finished.Error == nil {
+		transport.heardFrom(peerID)
 	}
 }
 

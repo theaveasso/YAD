@@ -37,20 +37,21 @@ func restoreSnapshot(store kv.Store, data []byte) (groupState, error) {
 	for _, pair := range existing {
 		current[string(pair.Key)] = pair.Value
 	}
+	var puts []kv.KV
 	for _, pair := range snapshot.Pairs {
 		value, found := current[string(pair.Key)]
 		delete(current, string(pair.Key))
 		if found && bytes.Equal(value, pair.Value) {
 			continue
 		}
-		if err := store.Put(pair.Key, pair.Value); err != nil {
-			return groupState{}, err
-		}
+		puts = append(puts, pair)
 	}
+	deletes := make([][]byte, 0, len(current))
 	for leftover := range current {
-		if err := store.Delete([]byte(leftover)); err != nil {
-			return groupState{}, err
-		}
+		deletes = append(deletes, []byte(leftover))
+	}
+	if err := writeAll(store, puts, deletes); err != nil {
+		return groupState{}, err
 	}
 	if snapshot.State.Current.Groups == nil {
 		snapshot.State.Current.Groups = map[int][]string{}

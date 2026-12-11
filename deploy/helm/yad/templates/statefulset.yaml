@@ -26,6 +26,7 @@ spec:
         yad/group: {{ $group | quote }}
       annotations:
         yad/image-id: {{ $.Values.image.id | quote }}
+        yad/internal-token-sha256: {{ $.Values.internalToken | sha256sum | quote }}
         {{- if $.Values.s3.bucket }}
         yad/s3-credentials-sha256: {{ printf "%s:%s" $.Values.s3.accessKeyId $.Values.s3.secretAccessKey | sha256sum | quote }}
         {{- end }}
@@ -50,7 +51,14 @@ spec:
             {{- if $.Values.s3.endpoint }}
             - --s3-endpoint={{ $.Values.s3.endpoint }}
             {{- end }}
+            {{- end }}
           env:
+            - name: YAD_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "yad.name" $ }}-internal
+                  key: token
+            {{- if $.Values.s3.bucket }}
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:

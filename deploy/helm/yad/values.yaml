@@ -16,6 +16,8 @@ clientNodePort: 30080
 storage: 1Gi
 maxRaftState: 262144
 
+internalToken: ""
+
 s3:
   endpoint: ""
   bucket: ""

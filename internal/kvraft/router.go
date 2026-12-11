@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -98,7 +99,8 @@ func (router *router) rememberLeader(gid int, address string) {
 
 func (router *router) route(ctx context.Context, forward forwarder, command Command) answer {
 	shard := shardctrl.ShardOf(command.Key)
-	deadline := time.Now().Add(routeTimeout)
+	routeCtx, cancel := context.WithTimeout(ctx, routeTimeout)
+	defer cancel()
 	last := answer{status: 503, text: "no group answered for this key in time", outcome: "timeout"}
 	forceRefresh := false
 	for attempt := 0; ; attempt++ {
@@ -106,12 +108,16 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			return cancelledAnswer(ctx.Err())
 		}
 		if attempt > 0 {
-			if time.Now().After(deadline) {
+			select {
+			case <-routeCtx.Done():
+				if ctx.Err() != nil {
+					return cancelledAnswer(ctx.Err())
+				}
 				return last
+			case <-time.After(routeRetryPause):
 			}
-			time.Sleep(routeRetryPause)
 		}
-		config := router.currentConfig(ctx, forceRefresh)
+		config := router.currentConfig(routeCtx, forceRefresh)
 		forceRefresh = false
 		gid := config.Shards[shard]
 		servers := config.Groups[gid]
@@ -123,7 +129,7 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 		}
 
 		if local {
-			result := router.server.executeLocally(ctx, command, router.selfID, router.peerHTTP)
+			result := router.withinBudget(ctx, router.server.executeLocally(routeCtx, command, router.selfID, router.peerHTTP))
 			switch result.status {
 			case 409:
 				forceRefresh, last = true, result
@@ -135,7 +141,7 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			continue
 		}
 		address := router.pickServer(gid, servers, attempt)
-		result := forward(ctx, address)
+		result := router.withinBudget(ctx, forward(routeCtx, address))
 		switch {
 		case result.status == 421:
 			router.rememberLeader(gid, result.leaderHint)
@@ -153,4 +159,11 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			return result
 		}
 	}
+}
+
+func (router *router) withinBudget(ctx context.Context, result answer) answer {
+	if result.outcome != "cancelled" || ctx.Err() != nil {
+		return result
+	}
+	return answer{status: http.StatusServiceUnavailable, text: "no answer within the route budget: " + result.text, outcome: "timeout"}
 }
