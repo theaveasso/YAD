@@ -18,7 +18,7 @@
 | 5 (fresh `make up`) | 3691 | 0 | 3 | 2 | 1 → 6 | ok | 13 / 13 | 30.4 /s |
 
 - `make down` + `make up` from zero: **3 min 47 s**, then all four e2e tests (M4, M5, M6) pass; `tofu plan` says **No changes**.
-- Two fixes came first, because chaos would have hit them straight away: a Raft connection that hung forever on a dead peer, and request metrics that counted forwarded requests twice.
+- Two fixes came first, because chaos would have hit them straight away: a Raft connection that hung forever on a dead peer, and request metrics that counted forwarded requests twice. The first fix had to be fixed again (it cut off big catch-up messages), and a long-standing snapshot bug showed up once the cluster held more data.
 
 ![Chaos Mesh kills the leader three times while a script sends requests](../images/chaos-leader-kills.gif)
 
@@ -32,24 +32,37 @@ Like I'm five: you phone a friend, and the line goes silent. Not "busy", not "hu
 
 Silence is exactly what a killed pod gives you. When Kubernetes kills a pod, its network disappears; nobody sends the other side a "goodbye" (TCP FIN or RST). The connection looks alive, every message waits 100 ms and times out, until the operating system gives up on the connection, which takes minutes. A restarted pod has a new IP, so this connection can never come back to life.
 
-The fix is one line, in the timeout branch:
+The first fix was one line: on a timeout, throw the connection away too. Then I worried it went too far. A follower that restarts needs a big catch-up message (hundreds of KB of entries, or a whole snapshot), which can take longer than the 100–200 ms timeout. Before, a timed-out call kept going on the connection, the follower still received it, and only the reply was ignored. "Throw the connection away on every timeout" cuts such a message off halfway, every time.
+
+(I first blamed this for a failing restart test. A bisect with the M5 image showed the same failure, so that was something else; see "what went wrong". The change stayed because its test shows the problem is real.)
+
+So the rule is now: **on a timeout, drop the connection only if this peer hasn't answered anything for 2 seconds.**
 
 ```go
-select {
-case <-ctx.Done():                     // no answer in time (100 ms for AppendEntries)
-	transport.forget(peerID, client)   // close this connection; the next call dials a new one
-	return ctx.Err()
-case finished := <-pending.Done:       // an answer, or an error
+case <-ctx.Done():                        // no answer in time
+	if transport.silentTooLong(peerID) {  // nothing at all from this peer for 2 s: it's gone
+		transport.forget(peerID, client)  // close it; the next call dials a new one
+	}
+	return ctx.Err()                      // otherwise keep it: a big message may still be arriving
+case finished := <-pending.Done:
 	if finished.Error != nil {
 		transport.forget(peerID, client)
+		return finished.Error
 	}
-	return finished.Error
-}
+	transport.heardFrom(peerID)           // any reply proves the peer and the connection are alive
+	return nil
 ```
 
-The test (`TestRPCTransportRecoversFromSilentPeer`) builds a peer that accepts the first connection and then never says a word, and answers normally on every later connection (the same as "a pod died, a new one came up at the same name"). Before the fix: `still timing out after 3 more calls`. After: the second call already works.
+Like I'm five: if your friend is silent for a second, maybe they're reading a long letter you sent. If they're silent for two whole seconds while you keep talking, hang up and call again.
 
-The price: one timeout now also fails any other message in flight to that peer (they share the connection), and the next message pays for a new TCP handshake inside its 100 ms. In the cluster a round trip is under a millisecond, so that's cheap.
+Two tests pin both sides:
+
+| Test | Peer | Must |
+|---|---|---|
+| `TestRPCTransportRecoversFromSilentPeer` | accepts the first connection and never answers; answers on new ones | work again once the silence limit has passed (failed before any fix: `still timing out`) |
+| `TestRPCTransportKeepsTheConnectionToASlowButAlivePeer` | takes 250 ms to answer the first call; caller waits 100 ms | keep the one connection (failed with the first fix: `the peer saw 2 connections, want 1`) |
+
+The price: a peer that really died costs up to 2 s of timed-out messages before the reconnect. Elections don't wait for that (they go to the other peers).
 
 ## Fix 2: counting each request once
 
@@ -204,6 +217,8 @@ Read it inside out: the highest term any pod reports; the processes whose term i
 |---|---|---|
 | The first e2e run reported **"yad-0 and yad-2 both lead term 15"** | Not Raft. My query used `max by (pod)`, which merged the killed `yad-0` (last sample: leader, term 14) with the new `yad-0` (follower, term 15) into "leader, term 15". A replaced pod has a new IP, so Prometheus sees a new `instance` | Pair `is_leader` and `term` per scrape target (`pod`, `instance`), in the test and in the panel |
 | The second run's history was **illegal**, on 14 keys | Not Raft either. The keys `key0..key29` still held values from the first run; the checker assumes every key starts empty | `KVWorkload.KeyPrefix`, a new one per run (`chaos-<nanoseconds>-`) |
+| `TestE2ERestartAll` kept failing after the snapshot fix: one read in 50 timed out after a rolling restart | I first blamed my transport change and "fixed" it (the 2 s rule above). Still failing. Then I built the **M5 image** and ran it on the same cluster: same failure, so not M6 code. A probe that read one key every 300 ms during a rolling restart, printing each pod's commit and applied index, showed a restarted node's `last_applied` **frozen for 10–20 s** while its commit index moved on. An old bug from M3: restoring a snapshot (which every restart does) deleted every key and wrote every key again, and the LSM store syncs its log to disk on every write. Thousands of keys after many test runs = thousands of disk syncs before the node applies anything | `restoreSnapshot` writes only the difference: keys whose value changed, keys that are new, deletes for keys that are gone (`TestRestoreSnapshotWritesOnlyTheDifference`: 3 writes instead of 8). After a restart the store already matches, so almost nothing is written. The same probe: no stall. A brand-new cluster never showed it because it holds few keys |
+| After many test runs, `TestE2ERestartAll` failed ("timed out waiting for commit") and a chaos run had 30 s without one successful request. Looking for why: `yad-1` had uploaded **1864 snapshots in two minutes**; the others 1–2 | An old bug from M3. A node that restarts gets a long batch of entries from the leader before it has applied them. It applies one, sees "Raft state ≥ limit", snapshots, but a snapshot only cuts the log up to what's applied, so the state is still over the limit, and it snapshots again after the next entry. Each snapshot encodes the whole store (460 KB by then), writes it to disk and uploads it, which slows applying, which lets the unapplied tail grow | `snapshotDue`: snapshot only when the state is over the limit **and** has grown by half the limit since the last snapshot (`TestSnapshotDue`). After it: at most 2 uploads per pod per minute over the next 15 minutes of tests. (It wasn't what failed the restart test; see the next row) |
 | On a brand-new cluster the dashboard check **passed while seeing almost nothing**: "exactly one leader" at 2 of 13 steps, no error | Prometheus hadn't started scraping YAD yet. My checks only looked at the samples that existed, so no data meant nothing to fail | The test waits until Prometheus has all 3 pods before starting chaos, and fails if any step has no data or fewer than 60 % of steps show exactly one leader. Re-run over that same empty minute: `YAD data for only 3 of 12 steps` |
 | Each new connection to `localhost:8080` cost about 200 ms extra (curl: 250 ms vs 45 ms per PUT) | On Windows, `localhost` tries IPv6 `::1` first; kind only maps `127.0.0.1`, so a new connection waits for the IPv6 attempt to fail. `RemoteStore` reuses connections, so the e2e test barely noticed | The e2e tests use `127.0.0.1:8080` |
 | The first GIF showed **no leader for ~15 s** | A leader kill landed inside an 8 s partition of another pod: 2 of 3 pods unusable, no majority. That's Raft doing its job (refuse rather than risk two answers). A follower kill followed by a leader kill, without a partition, elected a new leader within about a second (polled every 200 ms from inside a pod) | Nothing to fix. The recording kills the leader outside the partition windows so it shows the common case; the e2e test doesn't avoid the overlap |
