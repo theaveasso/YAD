@@ -6,9 +6,9 @@ metadata:
   labels:
     app.kubernetes.io/part-of: yad-chaos
 spec:
-  schedule: "@every 30s"
+  schedule: "@every 20s"
   type: NetworkChaos
-  historyLimit: 3
+  historyLimit: 5
   concurrencyPolicy: Forbid
   networkChaos:
     action: partition

@@ -68,7 +68,8 @@ kubectl --context kind-yad delete pod yad-0
 End-to-end tests against the running cluster:
 
 ```sh
-go test -tags e2e -count=1 -v ./deploy/e2e
+go test -tags e2e -count=1 -v -timeout 30m ./deploy/e2e
+make chaos-stop   # only if a run was aborted (timeout, Ctrl-C) and left chaos running
 ```
 
 `make down` deletes the cluster and Floci's data.
@@ -82,7 +83,7 @@ only touch YAD pods:
 | Experiment | What it does |
 |---|---|
 | `pod-kill.yaml` | Every 25 s, kill one random YAD pod (no grace period) |
-| `network-partition.yaml` | Every 30 s, cut one random pod off from the other two for 8 s |
+| `network-partition.yaml` | Every 20 s, cut one random pod off from the other two for 8 s |
 | `network-delay.yaml` | Every 40 s, add 20 ms ± 10 ms to one pod's traffic for 10 s |
 
 ```sh
@@ -94,7 +95,7 @@ make chaos-stop         # remove every experiment
 ![Chaos Mesh kills the leader three times: one leader per term, terms only go up, requests keep flowing](docs/images/chaos-leader-kills.gif)
 
 `TestE2ELinearizableUnderChaos` runs 6 clients against `127.0.0.1:8080` for 60 s
-with the schedules on and the leader killed every 20 s, records every call with
+with the schedules on and the leader killed every 20 s (at 10 s, 30 s, 50 s, between the partitions), records every call with
 its start and end time, and runs the linearizability checker on the history. A
 write that timed out counts as "may have happened, at any time after it
 started", not as a failure. The same test asks Prometheus about that minute:

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -29,7 +30,9 @@ func kubectl(t *testing.T, arguments ...string) string {
 }
 
 func podStatus(podName string) (kvraft.Status, error) {
-	output, err := exec.Command("kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "localhost:8000/status").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "-T", "1", "localhost:8000/status").Output()
 	if err != nil {
 		return kvraft.Status{}, err
 	}

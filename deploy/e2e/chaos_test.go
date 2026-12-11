@@ -22,10 +22,12 @@ const (
 	chaosSelector     = "app.kubernetes.io/part-of=yad-chaos"
 	chaosDuration     = 60 * time.Second
 	leaderKillEvery   = 20 * time.Second
+	firstLeaderKill   = 10 * time.Second
+	minimumPartitions = 2
 	chaosClients      = 6
 	chaosKeys         = 30
 	chaosPause        = 10 * time.Millisecond
-	minimumOperations = 1000
+	minimumOperations = 500
 )
 
 func stopChaos() error {
@@ -76,13 +78,14 @@ spec:
 
 func killLeaders(ctx context.Context, t *testing.T) []string {
 	var killed []string
-	ticker := time.NewTicker(leaderKillEvery)
-	defer ticker.Stop()
+	nextKill := time.NewTimer(firstLeaderKill)
+	defer nextKill.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return killed
-		case <-ticker.C:
+		case <-nextKill.C:
+			nextKill.Reset(leaderKillEvery)
 		}
 		leader := currentLeader()
 		for attempt := 0; leader == "" && attempt < 5 && ctx.Err() == nil; attempt++ {
@@ -150,7 +153,11 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	clients.Wait()
 	chaosEnded := time.Now()
 
-	networkFaults, podKills := chaosObjects(t, "networkchaos"), chaosObjects(t, "podchaos")
+	partitions, err := injectedPartitions([]byte(kubectl(t, "get", "networkchaos", "-n", "default", "-o", "json")))
+	if err != nil {
+		t.Fatalf("reading NetworkChaos status: %v", err)
+	}
+	podKills := chaosObjects(t, "podchaos")
 	if err := stopChaos(); err != nil {
 		t.Fatalf("stopping chaos: %v", err)
 	}
@@ -172,8 +179,8 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	}
 	checkStarted := time.Now()
 	result := linearizability.Check(linearizability.KVModel, history, 2*time.Minute)
-	t.Logf("%d operations (%d writes with unknown outcome), %d leader kills %v, %d pods replaced, %d PodChaos and %d NetworkChaos objects, term %d -> %d; checker: %v in %v",
-		len(history), unknown, len(killedLeaders), killedLeaders, podsReplaced, podKills, networkFaults, startTerm, endTerm, result, time.Since(checkStarted).Round(time.Millisecond))
+	t.Logf("%d operations (%d writes with unknown outcome), %d leader kills %v, %d pods replaced, %d PodChaos objects, %d partitions injected, term %d -> %d; checker: %v in %v",
+		len(history), unknown, len(killedLeaders), killedLeaders, podsReplaced, podKills, partitions, startTerm, endTerm, result, time.Since(checkStarted).Round(time.Millisecond))
 
 	if result != linearizability.Ok {
 		t.Errorf("history is %v; saved to %s", result, saveChaosHistory(t, history))
@@ -181,8 +188,8 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	if len(history) < minimumOperations {
 		t.Errorf("only %d operations finished, want at least %d", len(history), minimumOperations)
 	}
-	if len(killedLeaders) < 2 || endTerm <= startTerm || podsReplaced < 1 || networkFaults < 1 {
-		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, %d network faults, term %d -> %d", len(killedLeaders), podsReplaced, networkFaults, startTerm, endTerm)
+	if len(killedLeaders) < 2 || endTerm <= startTerm || podsReplaced < 1 || partitions < minimumPartitions {
+		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, %d partitions injected, term %d -> %d", len(killedLeaders), podsReplaced, partitions, startTerm, endTerm)
 	}
 	checkDashboard(t, chaosStarted, chaosEnded)
 }

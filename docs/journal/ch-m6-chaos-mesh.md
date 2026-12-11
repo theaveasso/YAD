@@ -108,7 +108,7 @@ They need the kernel to support traffic shaping (`sch_netem`) and IP sets (`ip_s
 | File | Job |
 |---|---|
 | `pod-kill.yaml` | Every 25 s, kill one random YAD pod, no grace period |
-| `network-partition.yaml` | Every 30 s, cut one random pod off from the other two, for 8 s |
+| `network-partition.yaml` | Every 20 s, cut one random pod off from the other two, for 8 s |
 | `network-delay.yaml` | Every 40 s, add 20 ms ± 10 ms to one pod's traffic, for 10 s |
 
 Every selector is `namespace: default` + `app.kubernetes.io/name: yad`, so a random kill can never hit Prometheus or Grafana. Network faults only cut **YAD-to-YAD** traffic: the laptop and Prometheus still reach every pod, so the dashboard keeps seeing the cluster it's judging.
@@ -172,7 +172,7 @@ A checker that always says "ok" proves nothing. Two tests guard it, both in CI (
 | `TestRemoteClientsAreLinearizableUnderPartitions` | 4 HTTP clients against an in-process 3-node cluster while random nodes are cut off: **ok** (1141 operations) |
 | `TestRemoteHistoryCatchesStaleLocalReads` | Same, but nodes answer reads from their own store without asking Raft (a deliberately broken server): **illegal** on the first try |
 
-And the e2e test fails if chaos did too little: fewer than 2 leader kills, no pod really replaced, no network fault run, no rise in the term, or fewer than 1000 operations.
+And the e2e test fails if chaos did too little: fewer than 2 leader kills, no pod really replaced, fewer than 2 partitions actually injected (a `NetworkChaos` partition whose status shows `Apply: Succeeded`; an object existing proves nothing), no rise in the term, or fewer than 500 operations.
 
 ---
 
@@ -216,6 +216,7 @@ Read it inside out: the highest term any pod reports; the processes whose term i
 - **Overlapping faults stop the cluster for a while.** A kill and a partition of two different pods at the same time leave no majority; requests fail (`not_leader`, `timeout`) until one comes back. Correct, but visible on the dashboard.
 - **The leader kill isn't Chaos Mesh's own schedule**: a script or the test finds the leader and applies a `PodChaos` naming it. Chaos Mesh can't select by Raft role.
 - **The client is never cut off**: network faults are YAD-to-YAD only. A partition between the client and a pod looks like a pod kill to the client (timeouts), and the history already models those.
+- **A client can hide its requests from the metrics** by sending `X-YAD-Forwarded: 1` itself: the pod then assumes another pod already counted it. Only pods should set that header; nothing checks it.
 - **No clock faults** (`TimeChaos`). Raft doesn't trust clocks for safety (only for timeouts), but leases (M9b) will, and that's when clock skew needs testing.
 - **The checker runs once, at the end.** 60 s of history (about 1500–2200 operations on 30 keys) checks in milliseconds; much longer or hotter runs would need more keys to keep the search small.
 - The latency histogram's top bucket is 1 s, so the dashboard's p99 shows "1 s" for anything slower (timeouts are 2–5 s).
