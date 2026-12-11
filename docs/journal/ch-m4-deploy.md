@@ -84,6 +84,11 @@ OpenTofu keeps a **state file**: its memory of what it built. I want that in S3 
 | Dummy `access_key = "test"` in three `.tf` files | Copied from Floci's examples | No credentials in code any more: OpenTofu uses the normal AWS login chain; Floci's dummy login lives only in `scripts/floci-env.sh`, which also clears any real AWS login so real keys are never sent to the emulator. Real AWS = init without `floci.s3.tfbackend` |
 | Installing Prometheus/Grafana timed out | Images downloaded at ~230 KB/s (Prometheus: 116 MB in 8.5 min), and every new kind cluster downloads them again | The images are downloaded once into the laptop's Docker (10 min, one time) and copied into each new cluster. Rebuild from zero: **15+ min → 3 min 17 s**; monitoring installs in 55 s |
 | `kind load` failed: `content digest … not found` | Docker Desktop keeps images as multi-platform lists but only has the amd64 parts; kind tries to import every platform | Export only this machine's platform (`docker save --platform`), then `kind load image-archive`. One image (kube-state-metrics, 20 MB) still won't export, so preloading is best effort: it warns and lets the cluster download that one |
+| Grafana showed a new leader ~30 s after I deleted the old one | YAD failed over in **0.46 s** and Prometheus recorded it in 6 s, but the monitoring stack tells Grafana data comes every 30 s, so it drew 30-second blocks | Dashboard panels use 5 s steps |
+| A key like `a%3Fb` sent to a follower was stored as `a` (found by the final review) | `forwardToLeader` built the leader's URL from `request.URL.Path`, which is already **decoded**: `a%3Fb` became `a?b`, i.e. key `a` plus a query string. `%23` (`#`) was cut off, `%2F` (`/`) gave 404 | Use `request.URL.RequestURI()`, which keeps the encoding. `TestForwardKeepsEscapedKeys` |
+| Floci's data wasn't on its volume on Windows | Git Bash rewrote `/floci-data` into `C:/Program Files/Git/floci-data` before Docker saw it | `MSYS_NO_PATHCONV=1` on that `docker run` |
+| A fresh Windows clone would break `make up` | Git turns LF into CRLF on Windows, and `read` keeps the `\r` in image names | `.gitattributes` keeps scripts, `.tf` and the image list in LF |
+| Floci, YAD, Grafana and Prometheus listened on every network interface | Docker's default port binding is `0.0.0.0` | Bound to `127.0.0.1`; on shared Wi-Fi nobody else can read the OpenTofu state |
 | "cannot re-use a name that is still in use" | The interrupted install existed on the cluster but not in OpenTofu's state | `tofu import` instead of reinstalling (nothing downloaded again) |
 | Grafana rejected the right password | Grafana saves the admin password in its own database on first start and ignores later changes; and Windows `make` printed `ECHO is off.` right after it | Restart Grafana once; `make grafana-password` uses a bash script |
 
@@ -93,6 +98,7 @@ OpenTofu keeps a **state file**: its memory of what it built. I want that in S3 
 
 - **The image list for preloading is hand-maintained** (`infra/main/monitoring-images.txt`). A stale list only makes installs slower, never broken.
 - **No real AWS yet.** The code is ready for it (no Floci in the `.tf` files), but it's never been applied there.
+- **A node that vanishes without closing its connections** (crash, network cut) leaves a dead cached RPC connection that only times out; M6's Chaos Mesh kills will exercise this, so the fix lands there.
 - **Grafana keeps no data across restarts** (emptyDir); dashboards come from code, so nothing is lost.
 - **Next (M5): S3 snapshots.** Pods can already reach `http://floci:4566/yad-snapshots` from inside the cluster. Wipe a node's disk and have it rebuild from the latest snapshot in S3.
 
