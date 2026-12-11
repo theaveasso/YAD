@@ -4,11 +4,16 @@ package snapshotarchive
 import (
 	"context"
 	"fmt"
+	"log"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-const keyPrefix = "snapshots/"
+const (
+	keyPrefix      = "snapshots/"
+	initialisedKey = "cluster/initialised"
+)
 
 // ObjectStore is the part of an S3 client the archive needs.
 type ObjectStore interface {
@@ -70,28 +75,53 @@ func (archive *Archive) Upload(ctx context.Context, snapshot Snapshot) error {
 	return archive.store.Put(ctx, objectKey(snapshot), snapshot.Data)
 }
 
-// Newest downloads the snapshot with the highest index (then term) from any node.
-func (archive *Archive) Newest(ctx context.Context) (snapshot Snapshot, found bool, err error) {
+// Newest downloads the newest snapshot (highest index, then term) from any node that passes check.
+func (archive *Archive) Newest(ctx context.Context, check func([]byte) error) (snapshot Snapshot, found bool, err error) {
 	keys, err := archive.store.List(ctx, keyPrefix)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
-	newestKey := ""
+	type candidate struct {
+		snapshot Snapshot
+		key      string
+	}
+	var candidates []candidate
 	for _, key := range keys {
-		candidate, ok := parseObjectKey(key)
-		if !ok {
+		if parsed, ok := parseObjectKey(key); ok {
+			candidates = append(candidates, candidate{snapshot: parsed, key: key})
+		}
+	}
+	slices.SortFunc(candidates, func(left, right candidate) int {
+		if left.snapshot.Index != right.snapshot.Index {
+			return right.snapshot.Index - left.snapshot.Index
+		}
+		return right.snapshot.Term - left.snapshot.Term
+	})
+	for _, newest := range candidates {
+		data, err := archive.store.Get(ctx, newest.key)
+		if err != nil {
+			return Snapshot{}, false, err
+		}
+		if err := check(data); err != nil {
+			log.Printf("snapshot archive: skipping unreadable %s: %v", newest.key, err)
 			continue
 		}
-		if !found || candidate.Index > snapshot.Index || (candidate.Index == snapshot.Index && candidate.Term > snapshot.Term) {
-			snapshot, found, newestKey = candidate, true, key
-		}
+		newest.snapshot.Data = data
+		return newest.snapshot, true, nil
 	}
-	if !found {
-		return Snapshot{}, false, nil
-	}
-	snapshot.Data, err = archive.store.Get(ctx, newestKey)
+	return Snapshot{}, false, nil
+}
+
+// MarkInitialised records that this cluster has committed at least one entry.
+func (archive *Archive) MarkInitialised(ctx context.Context) error {
+	return archive.store.Put(ctx, initialisedKey, []byte("1"))
+}
+
+// Initialised reports whether MarkInitialised was ever called for this bucket.
+func (archive *Archive) Initialised(ctx context.Context) (bool, error) {
+	keys, err := archive.store.List(ctx, initialisedKey)
 	if err != nil {
-		return Snapshot{}, false, err
+		return false, err
 	}
-	return snapshot, true, nil
+	return slices.Contains(keys, initialisedKey), nil
 }

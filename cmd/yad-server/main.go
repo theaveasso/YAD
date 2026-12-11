@@ -137,8 +137,12 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 	if archive != nil {
 		uploader := snapshotarchive.NewUploader(archive, id)
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
-		uploader.SetRestoredIndex(restoreIfEmpty(restoreCtx, persister, archive, kvraft.CheckSnapshot))
+		restoredIndex, err := prepareEmptyDisk(restoreCtx, persister, archive, kvraft.CheckSnapshot)
 		cancelRestore()
+		if err != nil {
+			return err
+		}
+		uploader.SetRestoredIndex(restoredIndex)
 		uploadCtx, stopUploads := context.WithCancel(context.Background())
 		defer stopUploads()
 		go uploader.Run(uploadCtx)
@@ -150,6 +154,14 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 		return err
 	}
 	go raft.ServeRPC(raftListener, node)
+	if archive != nil {
+		markCtx, stopMarking := context.WithCancel(context.Background())
+		defer stopMarking()
+		go markInitialisedWhenCommitted(markCtx, archive, func() int {
+			_, lastApplied := node.Progress()
+			return lastApplied
+		}, time.Second)
+	}
 	server := kvraft.NewServer(node, store, applyCh, persister, options)
 	node.Start()
 	defer node.Stop()

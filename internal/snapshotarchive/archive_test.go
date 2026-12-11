@@ -14,6 +14,7 @@ type memoryStore struct {
 	mu       sync.Mutex
 	objects  map[string][]byte
 	failPuts bool
+	failGets bool
 	putCalls int
 	blockPut chan struct{}
 }
@@ -44,6 +45,9 @@ func (store *memoryStore) Put(ctx context.Context, key string, data []byte) erro
 func (store *memoryStore) Get(ctx context.Context, key string) ([]byte, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	if store.failGets {
+		return nil, errStoreDown
+	}
 	data, found := store.objects[key]
 	if !found {
 		return nil, errors.New("not found")
@@ -108,7 +112,7 @@ func TestNewestAcrossNodes(t *testing.T) {
 	}
 	store.objects["snapshots/node-9/garbage"] = []byte("ignored")
 
-	newest, found, err := archive.Newest(ctx)
+	newest, found, err := archive.Newest(ctx, acceptAny)
 	if err != nil || !found {
 		t.Fatalf("Newest: found=%v err=%v", found, err)
 	}
@@ -118,8 +122,55 @@ func TestNewestAcrossNodes(t *testing.T) {
 }
 
 func TestNewestInEmptyBucket(t *testing.T) {
-	_, found, err := New(newMemoryStore()).Newest(context.Background())
+	_, found, err := New(newMemoryStore()).Newest(context.Background(), acceptAny)
 	if err != nil || found {
 		t.Fatalf("Newest on an empty bucket: found=%v err=%v, want false, nil", found, err)
+	}
+}
+
+func acceptAny([]byte) error { return nil }
+
+func rejectBroken(data []byte) error {
+	if bytes.Equal(data, []byte("broken")) {
+		return errors.New("broken snapshot")
+	}
+	return nil
+}
+
+func TestNewestSkipsBrokenSnapshot(t *testing.T) {
+	archive := New(newMemoryStore())
+	ctx := context.Background()
+	archive.Upload(ctx, Snapshot{NodeID: 0, Index: 50, Term: 2, Data: []byte("good")})
+	archive.Upload(ctx, Snapshot{NodeID: 1, Index: 90, Term: 2, Data: []byte("broken")})
+	newest, found, err := archive.Newest(ctx, rejectBroken)
+	if err != nil || !found || newest.Index != 50 {
+		t.Fatalf("Newest = index %d, found %v, err %v; want the older good snapshot at 50", newest.Index, found, err)
+	}
+	if _, found, err := New(newMemoryStore()).Newest(ctx, rejectBroken); found || err != nil {
+		t.Fatalf("empty archive: found %v err %v", found, err)
+	}
+}
+
+func TestNewestDownloadErrorIsAnError(t *testing.T) {
+	store := newMemoryStore()
+	archive := New(store)
+	archive.Upload(context.Background(), Snapshot{NodeID: 0, Index: 50, Term: 2, Data: []byte("good")})
+	store.failGets = true
+	if _, _, err := archive.Newest(context.Background(), acceptAny); err == nil {
+		t.Fatal("Newest hid a download error")
+	}
+}
+
+func TestInitialisedMarker(t *testing.T) {
+	archive := New(newMemoryStore())
+	ctx := context.Background()
+	if initialised, err := archive.Initialised(ctx); initialised || err != nil {
+		t.Fatalf("new archive: initialised %v, err %v", initialised, err)
+	}
+	if err := archive.MarkInitialised(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if initialised, err := archive.Initialised(ctx); !initialised || err != nil {
+		t.Fatalf("after MarkInitialised: initialised %v, err %v", initialised, err)
 	}
 }

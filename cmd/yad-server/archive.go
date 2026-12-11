@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"time"
 
 	"github.com/theaveasso/YAD/internal/objectstore"
 	"github.com/theaveasso/YAD/internal/raft"
@@ -40,27 +42,49 @@ func newArchive(settings archiveSettings, getenv func(string) string) (*snapshot
 	return snapshotarchive.New(client), nil
 }
 
-func restoreIfEmpty(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error) (restoredIndex int) {
+func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error) (restoredIndex int, err error) {
 	if existing, err := persister.ReadState(); err != nil || len(existing) > 0 {
-		return 0
+		return 0, err
 	}
-	snapshot, found, err := archive.Newest(ctx)
+	snapshot, found, err := archive.Newest(ctx, checkSnapshot)
 	if err != nil {
-		log.Printf("restore: cannot read the snapshot archive, starting empty: %v", err)
-		return 0
+		return 0, fmt.Errorf("restore: cannot read the snapshot archive: %w", err)
 	}
-	if !found {
-		log.Printf("restore: no snapshot in the archive, starting empty")
-		return 0
+	if found {
+		if err := raft.SeedFromSnapshot(persister, snapshot.Index, snapshot.Term, snapshot.Data); err != nil {
+			return 0, err
+		}
+		log.Printf("restore: started from node %d's snapshot at index %d (term %d, %d bytes); waiting for the leader", snapshot.NodeID, snapshot.Index, snapshot.Term, len(snapshot.Data))
+		return snapshot.Index, nil
 	}
-	if err := checkSnapshot(snapshot.Data); err != nil {
-		log.Printf("restore: snapshot %d from node %d is unreadable, starting empty: %v", snapshot.Index, snapshot.NodeID, err)
-		return 0
+	initialised, err := archive.Initialised(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("restore: cannot read the snapshot archive: %w", err)
 	}
-	if err := raft.SeedFromSnapshot(persister, snapshot.Index, snapshot.Term, snapshot.Data); err != nil {
-		log.Printf("restore: cannot save snapshot %d, starting empty: %v", snapshot.Index, err)
-		return 0
+	if !initialised {
+		log.Printf("restore: new cluster (no snapshot, nothing committed yet), starting empty")
+		return 0, nil
 	}
-	log.Printf("restore: started from node %d's snapshot at index %d (term %d, %d bytes); waiting for the leader", snapshot.NodeID, snapshot.Index, snapshot.Term, len(snapshot.Data))
-	return snapshot.Index
+	log.Printf("restore: the cluster has committed entries but no usable snapshot; starting empty and waiting for the leader")
+	return 0, raft.MarkWaitingForLeader(persister)
+}
+
+func markInitialisedWhenCommitted(ctx context.Context, archive *snapshotarchive.Archive, lastApplied func() int, pollInterval time.Duration) {
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if lastApplied() < 1 {
+			continue
+		}
+		if err := archive.MarkInitialised(ctx); err != nil {
+			log.Printf("restore: cannot mark the cluster initialised yet: %v", err)
+			continue
+		}
+		return
+	}
 }
