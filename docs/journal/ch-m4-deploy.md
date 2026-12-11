@@ -89,8 +89,9 @@ OpenTofu keeps a **state file**: its memory of what it built. I want that in S3 
 | Floci's data wasn't on its volume on Windows | Git Bash rewrote `/floci-data` into `C:/Program Files/Git/floci-data` before Docker saw it | `MSYS_NO_PATHCONV=1` on that `docker run` |
 | A fresh Windows clone would break `make up` | Git turns LF into CRLF on Windows, and `read` keeps the `\r` in image names | `.gitattributes` keeps scripts, `.tf` and the image list in LF |
 | Floci, YAD, Grafana and Prometheus listened on every network interface | Docker's default port binding is `0.0.0.0` | Bound to `127.0.0.1`; on shared Wi-Fi nobody else can read the OpenTofu state |
+| The Grafana password changed on every rebuild | It was a `random_password` in OpenTofu's state, and `make down` deletes the state | All infra credentials now come from a git-ignored `.env` (template: `.env.example`), read line by line without executing it. A checksum of the password is a Grafana pod annotation, so changing it in `.env` restarts Grafana with the new one |
 | "cannot re-use a name that is still in use" | The interrupted install existed on the cluster but not in OpenTofu's state | `tofu import` instead of reinstalling (nothing downloaded again) |
-| Grafana rejected the right password | Grafana saves the admin password in its own database on first start and ignores later changes; and Windows `make` printed `ECHO is off.` right after it | Restart Grafana once; `make grafana-password` uses a bash script |
+| Grafana rejected the right password | Grafana saves the admin password in its own database on first start and ignores later changes; and Windows `make` printed `ECHO is off.` right after it | Restart Grafana once. Later: the password moved to `.env` (see below) |
 
 ---
 
