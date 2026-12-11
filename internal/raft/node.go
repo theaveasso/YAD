@@ -81,6 +81,7 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		if err := node.readPersist(state); err != nil {
 			return nil, err
 		}
+		node.lastLeaderContact = node.now()
 	}
 	if node.snapshotIndex > 0 {
 		snapshot, err := persister.ReadSnapshot()
@@ -93,6 +94,13 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 	}
 	node.resetElectionDeadline()
 	return node, nil
+}
+
+func (node *Node) now() time.Time {
+	if node.config.Clock != nil {
+		return node.config.Clock()
+	}
+	return time.Now()
 }
 
 func (node *Node) persist() {
@@ -193,7 +201,7 @@ func (node *Node) run() {
 
 func (node *Node) tick() {
 	node.mu.Lock()
-	now := time.Now()
+	now := node.now()
 	heartbeatDue := node.role == Leader && now.Sub(node.lastHeartbeatSent) >= node.config.HeartbeatInterval
 	electionDue := node.role != Leader && !node.waitingForLeader && now.After(node.electionDeadline)
 	if heartbeatDue {
@@ -245,7 +253,7 @@ func (node *Node) resetElectionDeadline() {
 	if spread > 0 {
 		timeout += time.Duration(node.random.Int64N(int64(spread)))
 	}
-	node.electionDeadline = time.Now().Add(timeout)
+	node.electionDeadline = node.now().Add(timeout)
 }
 
 func (node *Node) lastLogIndexAndTerm() (index, term int) {
@@ -293,6 +301,9 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	if args.PreVote {
 		return RequestVoteReply{Term: node.currentTerm, VoteGranted: !node.waitingForLeader && node.grantPreVote(args)}
 	}
+	if node.role != Leader && node.heardFromLeaderRecently() {
+		return RequestVoteReply{Term: node.currentTerm, VoteGranted: false}
+	}
 	if args.Term > node.currentTerm {
 		node.becomeFollower(args.Term)
 	}
@@ -321,7 +332,7 @@ func (node *Node) candidateLogUpToDate(args RequestVoteArgs) bool {
 }
 
 func (node *Node) heardFromLeaderRecently() bool {
-	return time.Since(node.lastLeaderContact) < node.config.ElectionTimeoutMin
+	return node.now().Sub(node.lastLeaderContact) < node.config.ElectionTimeoutMin
 }
 
 func (node *Node) grantPreVote(args RequestVoteArgs) bool {
@@ -341,7 +352,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
 	node.leaderID = args.LeaderID
-	node.lastLeaderContact = time.Now()
+	node.lastLeaderContact = node.now()
 
 	if args.PrevLogIndex < node.snapshotIndex {
 		alreadyInSnapshot := node.snapshotIndex - args.PrevLogIndex
@@ -409,6 +420,10 @@ func (node *Node) startElection() {
 
 func (node *Node) campaign() {
 	node.mu.Lock()
+	if node.role == Leader || node.heardFromLeaderRecently() {
+		node.mu.Unlock()
+		return
+	}
 	node.role = Candidate
 	node.currentTerm++
 	node.votedFor = node.config.ID
@@ -464,7 +479,7 @@ func (node *Node) becomeLeader() {
 	for _, peerID := range node.otherPeers() {
 		node.nextIndex[peerID] = lastIndex + 1
 		node.matchIndex[peerID] = 0
-		node.lastReply[peerID] = time.Now()
+		node.lastReply[peerID] = node.now()
 	}
 	node.lastHeartbeatSent = time.Time{}
 }
@@ -559,7 +574,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	if node.role != Leader || node.currentTerm != args.Term {
 		return
 	}
-	node.lastReply[peerID] = time.Now()
+	node.lastReply[peerID] = node.now()
 	node.matchIndex[peerID] = max(node.matchIndex[peerID], args.LastIncludedIndex)
 	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
 }
@@ -592,7 +607,7 @@ func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapsho
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
 	node.leaderID = args.LeaderID
-	node.lastLeaderContact = time.Now()
+	node.lastLeaderContact = node.now()
 
 	if args.LastIncludedIndex <= node.commitIndex {
 		return InstallSnapshotReply{Term: node.currentTerm}
@@ -621,7 +636,7 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 	if node.role != Leader || node.currentTerm != args.Term {
 		return
 	}
-	node.lastReply[peerID] = time.Now()
+	node.lastReply[peerID] = node.now()
 
 	if reply.Success {
 		matched := args.PrevLogIndex + len(args.Entries)

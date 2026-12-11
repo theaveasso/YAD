@@ -123,8 +123,9 @@ func TestRestoredNodeWaitsUntilCaughtUp(t *testing.T) {
 	if restarted.waitingForLeader || restarted.votedFor != 1 {
 		t.Fatalf("after restart waiting=%v votedFor=%d, want false, 1", restarted.waitingForLeader, restarted.votedFor)
 	}
+	node.lastLeaderContact = time.Time{}
 	if reply := node.HandleRequestVote(requestVote(4, 2, 20, 3)); !reply.VoteGranted {
-		t.Fatal("a caught-up node refused a valid vote in a later term")
+		t.Fatal("a caught-up node refused a valid vote in a later term once the leader went quiet")
 	}
 }
 

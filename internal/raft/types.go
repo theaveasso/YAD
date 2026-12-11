@@ -89,6 +89,12 @@ type Config struct {
 	ElectionTimeoutMin time.Duration
 	ElectionTimeoutMax time.Duration
 	HeartbeatInterval  time.Duration
+	// LeaseReads lets the leader serve reads alone while a majority acked its heartbeats less than ElectionTimeoutMin-MaxClockDrift ago.
+	LeaseReads bool
+	// MaxClockDrift is how much the leader's clock may run faster than a follower's over one ElectionTimeoutMin (process pauses included).
+	MaxClockDrift time.Duration
+	// Clock replaces time.Now (tests inject a clock that lies).
+	Clock func() time.Time
 }
 
 func DefaultConfig(id int, peers []int) Config {
@@ -98,5 +104,7 @@ func DefaultConfig(id int, peers []int) Config {
 		ElectionTimeoutMin: 150 * time.Millisecond,
 		ElectionTimeoutMax: 300 * time.Millisecond,
 		HeartbeatInterval:  50 * time.Millisecond,
+		LeaseReads:         true,
+		MaxClockDrift:      50 * time.Millisecond,
 	}
 }
