@@ -36,6 +36,8 @@ type nodeSettings struct {
 	dataDir      string
 	controller   string
 	maxRaftState int
+	leaseReads   bool
+	clockDrift   time.Duration
 	archive      archiveSettings
 }
 
@@ -51,6 +53,8 @@ func main() {
 	flag.StringVar(&settings.role, "role", "data", "data: serve keys as one replica of --group; controller: be one replica of the shard controller")
 	flag.IntVar(&settings.group, "group", 1, "replica group ID of this data node (1, 2, ...)")
 	flag.StringVar(&settings.controller, "controller", "", "HTTP addresses of the shard controller replicas, comma separated; empty = one group owns every shard")
+	flag.BoolVar(&settings.leaseReads, "lease-reads", true, "let the leader serve reads alone while it holds a lease from its heartbeats (false: ReadIndex only)")
+	flag.DurationVar(&settings.clockDrift, "max-clock-drift", 50*time.Millisecond, "how much faster the leader's clock may run than a follower's over one election timeout (150ms), process pauses included; the lease is 150ms minus this")
 	archive := &settings.archive
 	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
 	flag.StringVar(&archive.bucket, "s3-bucket", "", "S3 bucket for snapshots; empty disables upload and restore. Login from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY")
@@ -200,7 +204,9 @@ func run(settings nodeSettings) error {
 		options.OnSnapshot = uploader.Offer
 		options.ExtraMetrics = uploader.WritePrometheus
 	}
-	node, err := raft.NewNode(raft.DefaultConfig(id, resolved.peerIDs), raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
+	raftConfig := raft.DefaultConfig(id, resolved.peerIDs)
+	raftConfig.LeaseReads, raftConfig.MaxClockDrift = settings.leaseReads, settings.clockDrift
+	node, err := raft.NewNode(raftConfig, raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
 	if err != nil {
 		return err
 	}

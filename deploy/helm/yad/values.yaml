@@ -15,6 +15,8 @@ httpPort: 8000
 clientNodePort: 30080
 storage: 1Gi
 maxRaftState: 262144
+leaseReads: true
+maxClockDrift: 50ms
 
 internalToken: ""
 

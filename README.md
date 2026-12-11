@@ -15,6 +15,8 @@ Kubernetes deployment built from code. Standard library only.
 | M6 | Chaos Mesh kills, partitions and slows pods while a recording client checks every answer for linearizability |
 | M7 | 12 hash shards over several Raft groups; a shard controller; `make add-group` moves shards to a new group live |
 | M8 | MVCC versions and single-shard transactions: snapshot isolation with first-committer-wins, an optional serializable check, a write-skew demo |
+| M9a | A change stream (CDC): every committed write is an event in a gap-free, per-shard feed that consumers follow and resync from a snapshot |
+| M9b | Linearizable reads without a log entry: ReadIndex, leader leases with an explicit clock-drift bound, and follower reads |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -294,6 +296,32 @@ move carries only the events above the version watermark, so a consumer more tha
 lag". Positions of different shards are unrelated: there is no order across shards.
 M9a snapshots carry the feed (format 9), and an M8 snapshot is refused: move with
 `make down && make up`.
+
+### Reads: ReadIndex, leases, followers
+
+A plain `GET` used to go through the Raft log. Now the client picks the path
+with `?read=` (CLI: `--read`, Go: `RemoteStore.ReadMode`); every path is
+linearizable as long as its assumption holds:
+
+| `read=` | Who answers | How it knows it is up to date | Assumes |
+|---|---|---|---|
+| `log` | the owner's leader | the read is a log entry, applied in order | nothing |
+| `readindex` | the owner's leader | it notes the commit index, then one heartbeat round to a majority confirms it still leads; it answers once it has applied that far | nothing |
+| `lease` (default) | the owner's leader | while a majority acked a heartbeat it sent less than 150 ms − 50 ms ago, no one else can be leader: it answers from its applied state; no lease → ReadIndex | clocks drift less than `--max-clock-drift` (50 ms) per election timeout |
+| `follower` | any replica of the owning group (forwarded round-robin) | it asks the leader for its ReadIndex, waits until it has applied that far, answers locally | nothing |
+
+```sh
+curl '127.0.0.1:8080/kv/k?read=follower'
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo reads   # p50/p90/p99 per path
+```
+
+`?snapshot=S` reads (M8) and `/changes` (M9a) also take `read=follower`: any
+replica of the owner answers at S at or below its applied clock (waiting up to
+1 s for it to get there). `--lease-reads=false` turns leases off (chart value
+`leaseReads`); `--max-clock-drift` sets the margin (`maxClockDrift`). Metrics:
+`yad_reads_total{operation,path}` (counted where the read was served),
+`yad_read_duration_seconds{path}`, `yad_raft_lease_held`; dashboard panels "Reads
+per second by path", "Read latency p99 by path", "Leader lease held".
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you

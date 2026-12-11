@@ -40,7 +40,8 @@ func main() {
 	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm | remote")
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
 	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
-	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | cdc")
+	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | cdc | reads")
+	readMode := flag.String("read", "", "with --engine remote: how GETs are served: log | readindex | lease | follower (default: the server's, lease)")
 	watch := flag.String("watch", "", "with --engine remote: print the change feed of shards (all, or e.g. 3,5) until Ctrl-C")
 	from := flag.String("from", "now", "with --watch: start at now, snapshot (print the keys first), or after a position")
 	flag.Parse()
@@ -55,6 +56,7 @@ func main() {
 	var begin beginFunc
 	remote, isRemote := store.(*kvraft.RemoteStore)
 	if isRemote {
+		remote.ReadMode = *readMode
 		begin = remoteBegin(remote)
 	}
 	if (*demo != "" || *watch != "") && !isRemote {
@@ -73,8 +75,15 @@ func main() {
 	case "cdc":
 		exitOn(runCDCDemo(remote, os.Stdout))
 		return
+	case "reads":
+		exitOn(runReadLatencyDemo(func(mode string) kv.Store {
+			store := kvraft.NewRemoteStore(strings.Split(*addresses, ","))
+			store.ReadMode = mode
+			return store
+		}, 300, os.Stdout))
+		return
 	default:
-		fmt.Fprintln(os.Stderr, "yad: --demo wants write-skew or cdc")
+		fmt.Fprintln(os.Stderr, "yad: --demo wants write-skew, cdc or reads")
 		os.Exit(2)
 	}
 	fmt.Printf("yad (%s engine). Type 'help' for commands.\n", *engineName)
