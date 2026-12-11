@@ -11,6 +11,7 @@ Kubernetes deployment built from code. Standard library only.
 | M2 | Raft: elections and log replication, 3 nodes |
 | M3 | Durable Raft state, snapshots, exactly-once retries, a linearizability checker under partitions and crashes; pre-vote |
 | M4 | kind + OpenTofu + Floci, a StatefulSet, Prometheus/Grafana, followers forward to the leader |
+| M5 | Snapshots uploaded to S3 (hand-written SigV4 client); a node whose disk is wiped restores from S3 and catches up |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -70,6 +71,32 @@ go test -tags e2e -count=1 -v ./deploy/e2e
 ```
 
 `make down` deletes the cluster and Floci's data.
+
+### Snapshots in S3
+
+Every node uploads each Raft snapshot it takes to the `yad-snapshots` bucket on
+Floci (`snapshots/node-<id>/<index>-<term>.snap`). A node that starts with an
+empty disk downloads the newest snapshot from any node, installs it, and catches
+up from the leader. Until it has caught up it neither votes nor starts elections.
+
+Wipe a node's disk and watch it come back:
+
+```sh
+kubectl --context kind-yad delete pvc data-yad-1 --wait=false
+kubectl --context kind-yad delete pod yad-1
+kubectl --context kind-yad logs yad-1 | grep restore
+```
+
+| Server flag | Meaning |
+|---|---|
+| `--s3-bucket` | Bucket for snapshots; empty (the default) turns upload and restore off |
+| `--s3-endpoint` | e.g. `http://floci:4566`; empty means AWS for `--s3-region` |
+| `--s3-region` | Default `us-east-1` |
+
+The login comes from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; on Kubernetes
+these are a Secret made from `FLOCI_*` in `.env`. Metrics:
+`yad_snapshot_uploads_total{outcome}` and `yad_snapshot_restored_index`, both on
+the Grafana dashboard.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
