@@ -9,7 +9,12 @@ raftPort: 7000
 httpPort: 8000
 clientNodePort: 30080
 storage: 1Gi
-maxRaftState: 1048576
+maxRaftState: 262144
+
+s3:
+  endpoint: ""
+  bucket: ""
+  region: us-east-1
 
 serviceMonitor:
   enabled: true

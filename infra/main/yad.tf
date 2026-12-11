@@ -8,6 +8,29 @@ resource "helm_release" "yad" {
     {
       name  = "image.id"
       value = var.yad_image_id
+    },
+    {
+      name  = "s3.bucket"
+      value = aws_s3_bucket.snapshots.bucket
+    },
+    {
+      name  = "s3.endpoint"
+      value = var.snapshot_endpoint
+    },
+    {
+      name  = "s3.region"
+      value = var.aws_region
+    }
+  ]
+
+  set_sensitive = [
+    {
+      name  = "s3.accessKeyId"
+      value = var.snapshot_access_key_id
+    },
+    {
+      name  = "s3.secretAccessKey"
+      value = var.snapshot_secret_access_key
     }
   ]
 

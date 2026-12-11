@@ -29,3 +29,21 @@ variable "grafana_admin_password" {
     error_message = "GRAFANA_ADMIN_PASSWORD in .env must be at least 12 characters."
   }
 }
+
+variable "snapshot_endpoint" {
+  type        = string
+  default     = "http://floci:4566"
+  description = "S3 endpoint as the YAD pods see it (Floci on the kind network); empty means real AWS."
+}
+
+variable "snapshot_access_key_id" {
+  type        = string
+  sensitive   = true
+  description = "S3 login for the YAD pods, from FLOCI_ACCESS_KEY_ID in .env."
+}
+
+variable "snapshot_secret_access_key" {
+  type        = string
+  sensitive   = true
+  description = "S3 secret for the YAD pods, from FLOCI_SECRET_ACCESS_KEY in .env."
+}
