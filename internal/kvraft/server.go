@@ -54,6 +54,7 @@ type ServerOptions struct {
 	dropMovedDuplicates    bool
 	dropMovedTxnState      bool
 	skipWriteConflictCheck bool
+	skipRangeValidation    bool
 	dropMovedFeed          bool
 
 	followerReadsSkipReadIndex bool
@@ -72,6 +73,8 @@ type Server struct {
 	shardsInstalled atomic.Int64
 
 	versionsVacuumed   atomic.Int64
+	rangeChecks        atomic.Int64
+	rangeEventsScanned atomic.Int64
 	eventsSent         atomic.Int64
 	feedTrimmedAnswers atomic.Int64
 	consumers          consumerLags

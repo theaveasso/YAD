@@ -33,6 +33,7 @@ type txnSpec struct {
 	snapshot  uint64
 	isolation Isolation
 	reads     []string
+	ranges    []KeyRange
 	writes    map[string]string
 	clientID  uint64
 	sequence  uint64
@@ -49,6 +50,7 @@ func commit(t *testing.T, server *Server, spec txnSpec) CommitOutcome {
 	for _, key := range spec.reads {
 		command.Reads = append(command.Reads, []byte(tagged+key))
 	}
+	command.ReadRanges = spec.ranges
 	for key, value := range spec.writes {
 		command.Writes = append(command.Writes, TxnWrite{Key: []byte(tagged + key), Value: []byte(value), Delete: value == ""})
 	}

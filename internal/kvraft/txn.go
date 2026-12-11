@@ -21,6 +21,9 @@ const (
 	AbortReadConflict    = "read_conflict"
 	AbortSnapshotTooOld  = "snapshot_too_old"
 	AbortInvalidSnapshot = "invalid_snapshot"
+
+	AbortReadRangeConflict = "read_range_conflict"
+	AbortValidationTooLong = "validation_too_long"
 )
 
 var (
@@ -77,6 +80,14 @@ func checkSingleShard(command Command) error {
 	}
 	for _, key := range command.Reads {
 		if shardctrl.ShardOf(key) != command.Shard {
+			return ErrCrossShard
+		}
+	}
+	for _, keyRange := range command.ReadRanges {
+		if !keyRange.valid() {
+			return ErrBadCommit
+		}
+		if shardctrl.ShardOf(keyRange.Start) != command.Shard {
 			return ErrCrossShard
 		}
 	}
@@ -161,6 +172,9 @@ func (server *Server) commitConflict(command Command) (string, error) {
 			if changed, err := server.changedSince(command.Shard, key, command.Snapshot); changed || err != nil {
 				return AbortReadConflict, err
 			}
+		}
+		if !server.options.skipRangeValidation {
+			return server.rangeConflict(command.Shard, command.Snapshot, command.ReadRanges)
 		}
 	}
 	return "", nil

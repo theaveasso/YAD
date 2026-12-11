@@ -48,6 +48,7 @@ type Command struct {
 	Snapshot   uint64
 	Isolation  Isolation
 	Reads      [][]byte
+	ReadRanges []KeyRange
 	Writes     []TxnWrite
 	Watermarks [shardctrl.NumShards]uint64
 
