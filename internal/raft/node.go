@@ -29,6 +29,8 @@ type Node struct {
 	snapshotTerm    int
 	pendingSnapshot *ApplyMsg
 
+	waitingForLeader bool
+
 	role Role
 
 	commitIndex int
@@ -50,6 +52,8 @@ type persistentState struct {
 	Log           []LogEntry
 	SnapshotIndex int
 	SnapshotTerm  int
+
+	WaitingForLeader bool
 }
 
 func NewNode(config Config, transport Transport, persister Persister, applyCh chan<- ApplyMsg) (*Node, error) {
@@ -99,7 +103,7 @@ func (node *Node) persistWithSnapshot(snapshot []byte) {
 
 func (node *Node) save(snapshot []byte) {
 	var buffer bytes.Buffer
-	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm}
+	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm, WaitingForLeader: node.waitingForLeader}
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
 		panic(err)
 	}
@@ -119,6 +123,7 @@ func (node *Node) readPersist(state []byte) error {
 	node.log = saved.Log
 	node.snapshotIndex = saved.SnapshotIndex
 	node.snapshotTerm = saved.SnapshotTerm
+	node.waitingForLeader = saved.WaitingForLeader
 	return nil
 }
 
@@ -188,7 +193,7 @@ func (node *Node) tick() {
 	node.mu.Lock()
 	now := time.Now()
 	heartbeatDue := node.role == Leader && now.Sub(node.lastHeartbeatSent) >= node.config.HeartbeatInterval
-	electionDue := node.role != Leader && now.After(node.electionDeadline)
+	electionDue := node.role != Leader && !node.waitingForLeader && now.After(node.electionDeadline)
 	if heartbeatDue {
 		node.lastHeartbeatSent = now
 	}
@@ -264,12 +269,12 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	defer node.mu.Unlock()
 
 	if args.PreVote {
-		return RequestVoteReply{Term: node.currentTerm, VoteGranted: node.grantPreVote(args)}
+		return RequestVoteReply{Term: node.currentTerm, VoteGranted: !node.waitingForLeader && node.grantPreVote(args)}
 	}
 	if args.Term > node.currentTerm {
 		node.becomeFollower(args.Term)
 	}
-	if args.Term < node.currentTerm {
+	if args.Term < node.currentTerm || node.waitingForLeader {
 		return RequestVoteReply{Term: node.currentTerm, VoteGranted: false}
 	}
 
@@ -319,6 +324,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	if args.PrevLogIndex < node.snapshotIndex {
 		alreadyInSnapshot := node.snapshotIndex - args.PrevLogIndex
 		if alreadyInSnapshot >= len(args.Entries) {
+			node.stopWaitingIfCaughtUp(args)
 			return AppendEntriesReply{Term: node.currentTerm, Success: true}
 		}
 		args.Entries = args.Entries[alreadyInSnapshot:]
@@ -347,8 +353,20 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	if args.LeaderCommit > node.commitIndex {
 		node.commitIndex = min(args.LeaderCommit, lastNewIndex)
 	}
+	node.stopWaitingIfCaughtUp(args)
 
 	return AppendEntriesReply{Term: node.currentTerm, Success: true}
+}
+
+func (node *Node) stopWaitingIfCaughtUp(args AppendEntriesArgs) {
+	if !node.waitingForLeader || node.commitIndex < args.LeaderCommit {
+		return
+	}
+	node.waitingForLeader = false
+	if node.votedFor == -1 {
+		node.votedFor = args.LeaderID
+	}
+	node.persist()
 }
 
 func (node *Node) startElection() {
@@ -522,12 +540,14 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
 }
 
-func (node *Node) Snapshot(index int, data []byte) {
+// Snapshot replaces the log up to index with data and reports the term of
+// that entry; taken is false when index is already snapshotted or not committed.
+func (node *Node) Snapshot(index int, data []byte) (term int, taken bool) {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
 	if index <= node.snapshotIndex || index > node.commitIndex {
-		return
+		return 0, false
 	}
 
 	newTerm := node.termAt(index)
@@ -536,6 +556,7 @@ func (node *Node) Snapshot(index int, data []byte) {
 	node.snapshotIndex = index
 	node.snapshotTerm = newTerm
 	node.persistWithSnapshot(data)
+	return newTerm, true
 }
 
 func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply {
