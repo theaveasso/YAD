@@ -35,7 +35,7 @@ On the kind cluster, from `make down` (37 s) + `make up` (5 min 36 s, two groups
 | Every M4–M8 e2e test, now with the feed in every snapshot and shard move (final code) | chaos: 2823 operations, checker `ok`; wiped node restored from S3 at index 6965, caught up in 7 s; add-group (3 → 4 groups): 3649 operations, checker `ok`, settled 32 s after `make add-group`; bank: 399 commits, 216 audits all 800 |
 
 - In-process, on the M3 unreliable transport, with replicas crashed and partitioned, the `{cdc}` shard's **leader** crashed every 0.7 s and the shard **moved between groups twice**: 192 acknowledged writes, 154 events in the `{cdc}` shard, 6 leader kills, 2 moves, 17 nemesis events (four `-race` runs: 56–154 events, 6–8 kills, 0 problems). Every consumer (one live, one deliberately slow, one that started from position 0 after everything) ended with exactly the database's keys at its position, and every event it got was "previous + 1". With the feed dropped on a shard move (a test-only bug), the same test fails: `the change feed is missing an event it should hold`.
-- `go test -race -short ./...`: 29 new tests; the kvraft package takes 123 s under `-race` (was 88 s).
+- `go test -race -short ./...`: 30 new tests (plus 1 e2e); the kvraft package takes 123 s under `-race` (was 88 s).
 
 ---
 
