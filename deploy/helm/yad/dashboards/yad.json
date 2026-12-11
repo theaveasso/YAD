@@ -758,6 +758,49 @@
       },
       "options": {},
       "interval": "5s"
+    },
+    {
+      "id": 30,
+      "title": "Serializable range checks (per second) and feed events read per check",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (group) (rate(yad_txn_range_checks_total[30s]))",
+          "legendFormat": "checks/s group {{group}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (group) (rate(yad_txn_range_events_scanned_total[30s])) / max by (group) (rate(yad_txn_range_checks_total[30s]))",
+          "legendFormat": "events per check group {{group}}",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "interval": "5s"
     }
   ],
   "templating": {

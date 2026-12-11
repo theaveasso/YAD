@@ -124,3 +124,23 @@ func TestMinIsolationRefusesSnapshotCommits(t *testing.T) {
 		t.Fatalf("in-process snapshot commit: %v, want ErrIsolationTooWeak", err)
 	}
 }
+
+func TestRangeCheckMetrics(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	leaderID := cluster.leader()
+	store := remoteStoreFor(cluster, leaderID)
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	txn.ScanPrefix([]byte("{room}slot/"), 0)
+	store.Put([]byte("{room}slot/a"), []byte("inserted"))
+	store.Put([]byte("{room}other"), []byte("not in the range"))
+	txn.Put([]byte("{room}slot/b"), []byte("mine"))
+	if outcome, err := txn.Commit(); err != nil || outcome.Reason != AbortReadRangeConflict {
+		t.Fatalf("commit = %+v, %v", outcome, err)
+	}
+	expectMetricLines(t, "leader", metricsOf(t, cluster.handlers[leaderID]),
+		`yad_txn_aborts_total{group="1",reason="read_range_conflict"} 1`,
+		`yad_txn_range_checks_total{group="1"} 1`,
+		`yad_txn_range_events_scanned_total{group="1"} 2`,
+		`yad_reads_total{group="1",operation="txn-scan",path="leader"} 1`,
+	)
+}

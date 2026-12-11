@@ -72,6 +72,29 @@ func TestE2EWriteSkewDependsOnIsolation(t *testing.T) {
 	}
 }
 
+func TestE2EPhantomDependsOnIsolation(t *testing.T) {
+	store := kvraft.NewRemoteStore([]string{clientAddress})
+	defer store.Close()
+	tag := "rooms-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	underSnapshot, err := txnworkload.RunPhantom(beginThroughCluster(store), tag+"-si", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	underSerializable, err := txnworkload.RunPhantom(beginThroughCluster(store), tag+"-ser", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range append(underSnapshot.Steps, underSerializable.Steps...) {
+		t.Log(step)
+	}
+	if underSnapshot.RuleHeld() || !underSnapshot.AliceCommitted || !underSnapshot.BobCommitted {
+		t.Errorf("snapshot isolation: %+v; want both bookings committed", underSnapshot)
+	}
+	if !underSerializable.RuleHeld() || underSerializable.BobCommitted || underSerializable.BobAbortReason != kvraft.AbortReadRangeConflict {
+		t.Errorf("serializable: %+v; want bob aborted with %s and one booking", underSerializable, kvraft.AbortReadRangeConflict)
+	}
+}
+
 func TestE2EBankTransfersSurviveLeaderKill(t *testing.T) {
 	waitForPrometheusToScrapeYAD(t)
 	tag := "bank-" + strconv.FormatInt(time.Now().UnixNano(), 36)
