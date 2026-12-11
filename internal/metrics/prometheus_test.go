@@ -76,3 +76,11 @@ func TestLabelledGaugesAndRaftGauges(t *testing.T) {
 		`yad_raft_last_applied{group="2"} 39`,
 	)
 }
+
+func TestWriteCounterHeader(t *testing.T) {
+	var output strings.Builder
+	WriteCounterHeader(&output, "yad_test_total", "Things.")
+	if want := "# HELP yad_test_total Things.\n# TYPE yad_test_total counter\n"; output.String() != want {
+		t.Fatalf("got %q, want %q", output.String(), want)
+	}
+}

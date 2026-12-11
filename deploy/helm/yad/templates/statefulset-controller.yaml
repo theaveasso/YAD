@@ -21,6 +21,9 @@ spec:
         yad/role: controller
       annotations:
         yad/image-id: {{ .Values.image.id | quote }}
+        {{- if .Values.s3.bucket }}
+        yad/s3-credentials-sha256: {{ printf "%s:%s" .Values.s3.accessKeyId .Values.s3.secretAccessKey | sha256sum | quote }}
+        {{- end }}
     spec:
       terminationGracePeriodSeconds: 10
       containers:
@@ -34,6 +37,24 @@ spec:
             - --peer-http={{ include "yad.addresses" (list . .Values.httpPort $name .Values.controller.replicas) }}
             - --http=:{{ .Values.httpPort }}
             - --dir=/data
+            {{- if .Values.s3.bucket }}
+            - --s3-bucket={{ .Values.s3.bucket }}
+            - --s3-region={{ .Values.s3.region }}
+            {{- if .Values.s3.endpoint }}
+            - --s3-endpoint={{ .Values.s3.endpoint }}
+            {{- end }}
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "yad.name" . }}-s3
+                  key: access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "yad.name" . }}-s3
+                  key: secret-access-key
+            {{- end }}
           ports:
             - name: raft
               containerPort: {{ .Values.raftPort }}

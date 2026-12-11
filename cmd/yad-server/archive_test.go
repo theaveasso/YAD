@@ -26,7 +26,7 @@ func newFakeArchive(t *testing.T) (*snapshotarchive.Archive, *s3fake.Server) {
 	fake := s3fake.New(fakeCredentials)
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	archive, err := newArchive(archiveSettings{endpoint: server.URL, bucket: "yad-snapshots", region: "us-east-1"}, 1, fakeEnvironment)
+	archive, err := newArchive(archiveSettings{endpoint: server.URL, bucket: "yad-snapshots", region: "us-east-1"}, groupPrefix(1), fakeEnvironment)
 	if err != nil || archive == nil {
 		t.Fatalf("newArchive: %v, %v", archive, err)
 	}
@@ -36,7 +36,7 @@ func newFakeArchive(t *testing.T) (*snapshotarchive.Archive, *s3fake.Server) {
 func acceptAnySnapshot([]byte) error { return nil }
 
 func TestNewArchiveDisabledWithoutBucket(t *testing.T) {
-	archive, err := newArchive(archiveSettings{endpoint: "http://floci:4566"}, 1, fakeEnvironment)
+	archive, err := newArchive(archiveSettings{endpoint: "http://floci:4566"}, groupPrefix(1), fakeEnvironment)
 	if archive != nil || err != nil {
 		t.Fatalf("newArchive without a bucket = %v, %v; want nil, nil", archive, err)
 	}
@@ -44,7 +44,7 @@ func TestNewArchiveDisabledWithoutBucket(t *testing.T) {
 
 func TestNewArchiveNeedsCredentials(t *testing.T) {
 	noCredentials := func(string) string { return "" }
-	if _, err := newArchive(archiveSettings{bucket: "yad-snapshots", region: "us-east-1"}, 1, noCredentials); err == nil {
+	if _, err := newArchive(archiveSettings{bucket: "yad-snapshots", region: "us-east-1"}, groupPrefix(1), noCredentials); err == nil {
 		t.Fatal("newArchive with a bucket but no credentials did not fail")
 	}
 }
@@ -189,4 +189,25 @@ func TestMarkInitialisedOnceCommitted(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("never marked initialised after the first commit")
+}
+
+func TestControllerMarkerIsSeparateFromTheGroups(t *testing.T) {
+	fake := s3fake.New(fakeCredentials)
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	settings := archiveSettings{endpoint: server.URL, bucket: "yad-snapshots", region: "us-east-1"}
+	controllerArchive, _ := newArchive(settings, controllerPrefix, fakeEnvironment)
+	groupArchive, _ := newArchive(settings, groupPrefix(1), fakeEnvironment)
+	controllerArchive.MarkInitialised(context.Background())
+
+	if initialised, _ := groupArchive.Initialised(context.Background()); initialised {
+		t.Fatal("the controller's marker made group 1 look initialised")
+	}
+	persister := raft.NewMemoryPersister()
+	if err := prepareControllerDisk(context.Background(), persister, controllerArchive); err != nil {
+		t.Fatal(err)
+	}
+	if !refusesVotes(t, persister) {
+		t.Fatal("an empty controller disk of an initialised controller votes before catching up")
+	}
 }

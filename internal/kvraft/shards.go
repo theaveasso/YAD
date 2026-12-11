@@ -2,7 +2,9 @@ package kvraft
 
 import (
 	"errors"
+	"log"
 	"maps"
+	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -137,11 +139,13 @@ func (server *Server) applyInstallShard(command Command) {
 	if command.ConfigNum != state.Current.Num || state.Status[command.Shard] != shardPulling {
 		return
 	}
+	started := time.Now()
 	for _, pair := range command.Pairs {
 		if err := server.store.Put(pair.Key, pair.Value); err != nil {
 			panic(err)
 		}
 	}
+	log.Printf("group %d: installed shard %d at config %d: %d keys in %v", server.options.Group, command.Shard, command.ConfigNum, len(command.Pairs), time.Since(started).Round(time.Millisecond))
 	state.LastSequence[command.Shard] = maps.Clone(command.LastSequence)
 	if server.options.dropMovedDuplicates {
 		state.LastSequence[command.Shard] = nil

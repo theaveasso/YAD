@@ -61,7 +61,7 @@
     },
     {
       "id": 21,
-      "title": "Shards moving (pulling, handed off, confirming)",
+      "title": "Shards received per group (since the pod started)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -79,7 +79,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (group) (max by (group, status) (yad_shards{status!=\"serving\"}))",
+          "expr": "max by (group) (yad_shards_installed_total)",
           "legendFormat": "group {{group}}",
           "refId": "A"
         }
@@ -92,7 +92,7 @@
           "custom": {
             "lineInterpolation": "stepAfter",
             "lineWidth": 2,
-            "fillOpacity": 20
+            "fillOpacity": 0
           }
         },
         "overrides": []

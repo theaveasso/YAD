@@ -233,8 +233,8 @@ M7 always writes timestamp 0 (one version per key). The spec asked for the forma
 ## Per-group S3 and metrics
 
 - Snapshots are now under `groups/<group>/snapshots/node-<id>/…`, and the "this cluster has committed something" marker is `groups/<group>/initialised`. Without that, a brand-new group's empty pods would have found group 1's snapshot and restored **another group's data**, or seen group 1's marker and waited forever for a leader that never existed.
-- Every metric carries `group="<id>"` (`controller` for the controller). New: `yad_shard_serving{group,shard}`, `yad_shards{group,status}`, `yad_shard_config_number`, `yad_shards_installed_total`, `yad_controller_config_number`.
-- Dashboard: shards served per group, shards moving, config number; "leaders in the newest term" is now per group.
+- Raft, request and shard metrics carry `group="<id>"` (`controller` for the controller); the snapshot upload metrics stay per pod, and the pod name says the group. New: `yad_shard_serving{group,shard}`, `yad_shards{group,status}`, `yad_shard_config_number`, `yad_shards_installed_total`, `yad_controller_config_number`.
+- Dashboard: shards served per group (stacked, always 12), shards each group received, config number; "leaders in the newest term" is now per group.
 - The M6 Prometheus check became per group: at most one leader per term **per group** (the controller included), counted over every group at every step.
 
 ## What went wrong on the way
@@ -246,6 +246,9 @@ M7 always writes timestamp 0 (one version per key). The spec asked for the forma
 | A thought experiment, not a failure: a shard install proposed every 100 ms until it commits | If installing a big shard takes longer than one tick, the leader proposes the same multi-hundred-KB entry again and again, and the M3 file persister rewrites the whole log on every save | Each config change, install and confirmation is proposed at most once a second (`proposeOnce`); duplicates were already ignored at apply time by the config number |
 | `TestE2EWipedNodeRestoresFromS3` waited forever for a snapshot | It wrote 400 keys of 1 KiB to make the one Raft group snapshot (256 KB limit). With two groups each gets half, which is under the limit, so nobody snapshots | 800 keys |
 | The shards panel showed one line for two groups | 6 and 6 (or 4, 4, 4) draw exactly on top of each other | Stacked: the bands always add up to 12, and you see the split change |
+| The "shards moving" panel stayed flat at 0 | A shard moves in well under a second, between two 5 s scrapes, so Prometheus never saw a shard mid-move | Plot how many shards each group has received (a counter only goes up, so a scrape can't miss it) |
+| The M5 process test `TestClusterWipedNodeRestoresFromS3` timed out waiting for `yad_raft_last_applied` | It looked for the unlabelled metric name; M7 added `{group="1"}`. CI runs only the short tests, so it didn't notice | The test asks for the labelled name |
+| Review finding, not a failure: one wiped controller disk plus one lagging controller replica could elect a leader that never saw the newest config | M5 closed this hole for data pods with the S3 "initialised" marker, but the controller started without S3 | The controller uses the same marker under `controller/`; an empty controller disk waits for the leader instead of voting |
 | `make add-group` failed in the fresh-cluster run: `could not query provider registry … request canceled` | `scripts/groups.sh` ran `tofu init` every time, which asks the internet for the provider versions even though they're installed | Skip `init` when `infra/main` is already initialised (`make up` always did it) |
 | Test-only: `parse "http://…/kv/k\b\x00": invalid control character in URL` | My helper that finds a key in a given shard built keys from raw bytes | Readable keys (`shard-key-<n>`) |
 
@@ -254,7 +257,7 @@ M7 always writes timestamp 0 (one version per key). The spec asked for the forma
 ## Limits (on purpose), and what's next
 
 - **No `remove-group`.** The controller has Leave and the in-process tests move shards off a leaving group, but the cluster has no drain-and-scale-down command (it would need a "the group is empty" check and S3/disk cleanup). Each run of `TestE2EAddNodeShardsMoveLive` adds a group (3 pods); `make down && make up` goes back to two.
-- **The controller doesn't snapshot and doesn't use S3.** Its log only grows with joins, leaves and moves, so that's fine for years of normal use, but losing two controller disks at once loses the configs (the same class as M5's two-wiped-disks stall).
+- **The controller doesn't snapshot.** Its log only grows with joins, leaves and moves, so that's fine for years of normal use. It does use M5's S3 marker (`controller/initialised`): a controller pod that comes back on an empty disk refuses to vote until a leader has caught it up, so one wiped disk plus one lagging replica can't elect a leader that has forgotten a committed config. Losing two controller disks at once still loses the configs (there's no controller snapshot in S3 to restore from).
 - **A group that is slow to hand a shard over holds up every later config** for the groups involved: groups apply configs one at a time.
 - **Moving a shard copies it inside one Raft entry**, and installs it one key at a time (each LSM write syncs to disk). Fine at these sizes (a few hundred KB per shard); a big shard would want streaming and a batched write.
 - **The shard transfer endpoints are open** like the rest of the API: anything that can reach a pod could ask for a shard's data (there is no authentication anywhere in YAD yet).

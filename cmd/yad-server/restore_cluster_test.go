@@ -74,8 +74,8 @@ func TestClusterWipedNodeRestoresFromS3(t *testing.T) {
 
 	restoredIndex := waitForMetric(t, processes[wiped].httpAddr, "yad_snapshot_restored_index", func(value float64) bool { return value > 0 }, "restored from S3")
 	leader = waitForLeader(t, processes, -1)
-	leaderCommit, _ := metricValue(processes[leader].httpAddr, "yad_raft_commit_index")
-	waitForMetric(t, processes[wiped].httpAddr, "yad_raft_last_applied", func(value float64) bool { return value >= leaderCommit }, "caught up with the leader")
+	leaderCommit, _ := metricValue(processes[leader].httpAddr, `yad_raft_commit_index{group="1"}`)
+	waitForMetric(t, processes[wiped].httpAddr, `yad_raft_last_applied{group="1"}`, func(value float64) bool { return value >= leaderCommit }, "caught up with the leader")
 	t.Logf("node %d wiped, restored from S3 at index %.0f, caught up to %.0f", wiped, restoredIndex, leaderCommit)
 
 	wipedOnly := kvraft.NewRemoteStore([]string{processes[wiped].httpAddr})

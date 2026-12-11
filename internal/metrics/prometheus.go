@@ -106,3 +106,7 @@ func WriteRaftGauges(writer io.Writer, labels string, term int, isLeader bool, c
 	WriteLabelledGauge(writer, "yad_raft_commit_index", "Highest log index known to be committed.", labels, float64(commitIndex))
 	WriteLabelledGauge(writer, "yad_raft_last_applied", "Highest log index applied to the store.", labels, float64(lastApplied))
 }
+
+func WriteCounterHeader(writer io.Writer, name, help string) {
+	fmt.Fprintf(writer, "# HELP %s %s\n# TYPE %s counter\n", name, help, name)
+}

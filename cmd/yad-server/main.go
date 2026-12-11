@@ -146,7 +146,7 @@ func run(settings nodeSettings) error {
 		return fmt.Errorf("--role %q: want data or controller", settings.role)
 	}
 	id, dataDir, maxRaftState := settings.id, settings.dataDir, settings.maxRaftState
-	archive, err := newArchive(settings.archive, settings.group, os.Getenv)
+	archive, err := newArchive(settings.archive, groupPrefix(settings.group), os.Getenv)
 	if err != nil {
 		return err
 	}

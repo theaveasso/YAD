@@ -25,7 +25,13 @@ func endpointFor(settings archiveSettings) string {
 	return "https://s3." + settings.region + ".amazonaws.com"
 }
 
-func newArchive(settings archiveSettings, group int, getenv func(string) string) (*snapshotarchive.Archive, error) {
+const controllerPrefix = "controller/"
+
+func groupPrefix(group int) string {
+	return fmt.Sprintf("groups/%d/", group)
+}
+
+func newArchive(settings archiveSettings, prefix string, getenv func(string) string) (*snapshotarchive.Archive, error) {
 	if settings.bucket == "" {
 		return nil, nil
 	}
@@ -39,7 +45,7 @@ func newArchive(settings archiveSettings, group int, getenv func(string) string)
 		Bucket:      settings.bucket,
 		Credentials: credentials,
 	})
-	return snapshotarchive.New(client, fmt.Sprintf("groups/%d/", group)), nil
+	return snapshotarchive.New(client, prefix), nil
 }
 
 func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error) (restoredIndex int, err error) {
@@ -67,6 +73,11 @@ func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *sn
 	}
 	log.Printf("restore: the cluster has committed entries but no usable snapshot; starting empty and waiting for the leader")
 	return 0, raft.MarkWaitingForLeader(persister)
+}
+
+func prepareControllerDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive) error {
+	_, err := prepareEmptyDisk(ctx, persister, archive, func([]byte) error { return errors.New("the controller keeps no snapshots") })
+	return err
 }
 
 func markInitialisedWhenCommitted(ctx context.Context, archive *snapshotarchive.Archive, lastApplied func() int, pollInterval time.Duration) {

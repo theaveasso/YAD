@@ -146,6 +146,6 @@ func (server *Server) writeShardMetrics(writer io.Writer, groupLabel string) {
 	for status := shardServing; status <= shardConfirming; status++ {
 		metrics.WriteSample(writer, "yad_shards", groupLabel+`,status="`+status.String()+`"`, float64(len(state.shardsWith(status))))
 	}
-	metrics.WriteGaugeHeader(writer, "yad_shards_installed_total", "Shards this node installed from another group.")
+	metrics.WriteCounterHeader(writer, "yad_shards_installed_total", "Shards this node installed from another group.")
 	metrics.WriteSample(writer, "yad_shards_installed_total", groupLabel, float64(server.shardsInstalled.Load()))
 }

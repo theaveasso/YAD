@@ -181,11 +181,14 @@ leader directly (no forwarding) for the keys it now owns.
 | `--group` | replica group ID of a data node (default 1) |
 | `--controller` | HTTP addresses of the controller pods; empty = one group owns every shard (local mode, `docker compose`) |
 
-Metrics carry a `group` label (`controller` for the controller):
+Raft, request and shard metrics carry a `group` label (`controller` for the controller; the per-pod snapshot upload metrics don't):
 `yad_shard_serving{group,shard}`, `yad_shards{group,status}`,
 `yad_shard_config_number`, `yad_shards_installed_total`, and
 `yad_controller_config_number`. There is no `remove-group`: each e2e run adds a
 group (3 pods), so after a few runs `make down && make up` goes back to two.
+The controller keeps no snapshots; it uses S3 only for its "has committed" marker
+(`controller/initialised`), so an empty controller disk waits for the leader
+instead of voting, like a data node.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
