@@ -46,6 +46,8 @@ type ServerOptions struct {
 	VersionRetention time.Duration
 	// VacuumEvery is how often the leader proposes a new watermark (default 5 s).
 	VacuumEvery time.Duration
+	// ChangeRetention is how long the change feed keeps an event, at least (default 2 min); it never trims past the version watermark.
+	ChangeRetention time.Duration
 
 	unsafeLocalReads       bool
 	dropMovedDuplicates    bool
@@ -100,6 +102,9 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if server.options.VacuumEvery <= 0 {
 		server.options.VacuumEvery = defaultVacuumEvery
 	}
+	if server.options.ChangeRetention <= 0 {
+		server.options.ChangeRetention = defaultChangeRetention
+	}
 	if snapshot, err := persister.ReadSnapshot(); err == nil && len(snapshot) == 0 {
 		if err := wipeStore(store); err != nil {
 			panic(err)
@@ -107,6 +112,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	}
 	server.stopGC = make(chan struct{})
 	go server.runVersionGC(server.stopGC)
+	go server.runFeedTrim(server.stopGC)
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {

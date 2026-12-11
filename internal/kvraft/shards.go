@@ -208,6 +208,8 @@ func (server *Server) applyCommand(command Command) applyResult {
 		return server.applyCommit(command)
 	case OperationAdvanceWatermark:
 		server.applyAdvanceWatermark(command)
+	case OperationTrimFeed:
+		server.applyTrimFeed(command)
 	}
 	return applyResult{requestID: command.RequestID}
 }
