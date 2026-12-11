@@ -3,7 +3,6 @@ package kvraft
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/linearizability"
 )
 
@@ -23,72 +21,13 @@ const (
 	maxCrashed         = 2
 )
 
-type historyRecorder struct {
-	started time.Time
-
-	mu         sync.Mutex
-	operations []linearizability.Operation
+type replicaReader struct {
+	*Clerk
+	read func(key []byte) ([]byte, error)
 }
 
-func newHistoryRecorder() *historyRecorder {
-	return &historyRecorder{started: time.Now()}
-}
-
-func (recorder *historyRecorder) now() int64 {
-	return time.Since(recorder.started).Nanoseconds()
-}
-
-func (recorder *historyRecorder) add(operation linearizability.Operation) {
-	recorder.mu.Lock()
-	defer recorder.mu.Unlock()
-	recorder.operations = append(recorder.operations, operation)
-}
-
-func (recorder *historyRecorder) history() []linearizability.Operation {
-	recorder.mu.Lock()
-	defer recorder.mu.Unlock()
-	return append([]linearizability.Operation(nil), recorder.operations...)
-}
-
-type readFunc func(key []byte) ([]byte, error)
-
-func runClient(clientNumber int, clerk *Clerk, read readFunc, recorder *historyRecorder, stop <-chan struct{}) {
-	for operationNumber := 0; ; operationNumber++ {
-		select {
-		case <-stop:
-			return
-		default:
-		}
-		key := fmt.Sprintf("key%d", rand.IntN(nemesisKeys))
-		operation := linearizability.Operation{ClientID: clientNumber, Call: recorder.now()}
-		switch roll := rand.IntN(10); {
-		case roll < 4:
-			value := fmt.Sprintf("client%d-%d", clientNumber, operationNumber)
-			operation.Input = linearizability.KVInput{Operation: "put", Key: key, Value: value}
-			err := clerk.Put([]byte(key), []byte(value))
-			operation.Return = finishedAt(recorder, err)
-		case roll < 5:
-			operation.Input = linearizability.KVInput{Operation: "delete", Key: key}
-			err := clerk.Delete([]byte(key))
-			operation.Return = finishedAt(recorder, err)
-		default:
-			operation.Input = linearizability.KVInput{Operation: "get", Key: key}
-			value, err := read([]byte(key))
-			if err != nil && !errors.Is(err, kv.ErrNotFound) {
-				continue
-			}
-			operation.Output = linearizability.KVOutput{Value: string(value), Found: err == nil}
-			operation.Return = recorder.now()
-		}
-		recorder.add(operation)
-	}
-}
-
-func finishedAt(recorder *historyRecorder, err error) int64 {
-	if err != nil {
-		return linearizability.UnknownReturn
-	}
-	return recorder.now()
+func (reader replicaReader) Get(key []byte) ([]byte, error) {
+	return reader.read(key)
 }
 
 type nemesis struct {
@@ -159,10 +98,10 @@ func (chaos *nemesis) run(stop <-chan struct{}) {
 func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool, duration time.Duration) ([]linearizability.Operation, []string) {
 	t.Helper()
 	cluster := newTestClusterFull(t, nemesisClusterSize, options, true)
-	recorder := newHistoryRecorder()
+	recorder := linearizability.NewRecorder()
 	chaos := &nemesis{cluster: cluster, crashed: map[int]bool{}}
 
-	stopClients := make(chan struct{})
+	clientsCtx, stopClients := context.WithCancel(context.Background())
 	stopNemesis := make(chan struct{})
 	nemesisDone := make(chan struct{})
 	var clients sync.WaitGroup
@@ -171,14 +110,14 @@ func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool
 		go func() {
 			defer clients.Done()
 			clerk := NewClerk(cluster.currentServers)
-			read := readFunc(clerk.Get)
+			client := replicaReader{Clerk: clerk, read: clerk.Get}
 			if readAnyReplica {
-				read = func(key []byte) ([]byte, error) {
+				client.read = func(key []byte) ([]byte, error) {
 					servers := cluster.currentServers()
 					return servers[rand.IntN(len(servers))].Get(context.Background(), key)
 				}
 			}
-			runClient(clientNumber, clerk, read, recorder, stopClients)
+			linearizability.RunKVWorkload(clientsCtx, clientNumber, client, linearizability.KVWorkload{Keys: nemesisKeys}, recorder)
 		}()
 	}
 	go func() {
@@ -189,9 +128,9 @@ func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool
 	time.Sleep(duration)
 	close(stopNemesis)
 	<-nemesisDone
-	close(stopClients)
+	stopClients()
 	clients.Wait()
-	return recorder.history(), chaos.log
+	return recorder.History(), chaos.log
 }
 
 func nemesisDuration() time.Duration {

@@ -17,7 +17,12 @@ type httpCluster struct {
 
 func newHTTPCluster(t *testing.T) *httpCluster {
 	t.Helper()
-	cluster := &httpCluster{testCluster: newTestCluster(t)}
+	return newHTTPClusterWith(t, ServerOptions{})
+}
+
+func newHTTPClusterWith(t *testing.T, options ServerOptions) *httpCluster {
+	t.Helper()
+	cluster := &httpCluster{testCluster: newTestClusterWith(t, 3, options)}
 	unstarted := make([]*httptest.Server, len(cluster.peers))
 	peerHTTP := map[int]string{}
 	for _, id := range cluster.peers {
