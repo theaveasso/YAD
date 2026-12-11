@@ -36,14 +36,16 @@ func ServeRPC(listener net.Listener, handler RPCHandler) {
 }
 
 type RPCTransport struct {
-	addresses map[int]string
+	addresses    map[int]string
+	silenceLimit time.Duration
 
-	mu      sync.Mutex
-	clients map[int]*rpc.Client
+	mu        sync.Mutex
+	clients   map[int]*rpc.Client
+	lastHeard map[int]time.Time
 }
 
 func NewRPCTransport(addresses map[int]string) *RPCTransport {
-	return &RPCTransport{addresses: addresses, clients: map[int]*rpc.Client{}}
+	return &RPCTransport{addresses: addresses, silenceLimit: 2 * time.Second, clients: map[int]*rpc.Client{}, lastHeard: map[int]time.Time{}}
 }
 
 func (transport *RPCTransport) client(ctx context.Context, peerID int) (*rpc.Client, error) {
@@ -68,6 +70,7 @@ func (transport *RPCTransport) client(ctx context.Context, peerID int) (*rpc.Cli
 		return existing, nil
 	}
 	transport.clients[peerID] = fresh
+	transport.lastHeard[peerID] = time.Now()
 	return fresh, nil
 }
 
@@ -80,6 +83,18 @@ func (transport *RPCTransport) forget(peerID int, broken *rpc.Client) {
 	}
 }
 
+func (transport *RPCTransport) heardFrom(peerID int) {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	transport.lastHeard[peerID] = time.Now()
+}
+
+func (transport *RPCTransport) silentTooLong(peerID int) bool {
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	return time.Since(transport.lastHeard[peerID]) > transport.silenceLimit
+}
+
 func (transport *RPCTransport) call(ctx context.Context, peerID int, method string, args, reply any) error {
 	client, err := transport.client(ctx, peerID)
 	if err != nil {
@@ -88,13 +103,17 @@ func (transport *RPCTransport) call(ctx context.Context, peerID int, method stri
 	pending := client.Go(method, args, reply, make(chan *rpc.Call, 1))
 	select {
 	case <-ctx.Done():
-		transport.forget(peerID, client)
+		if transport.silentTooLong(peerID) {
+			transport.forget(peerID, client)
+		}
 		return ctx.Err()
 	case finished := <-pending.Done:
 		if finished.Error != nil {
 			transport.forget(peerID, client)
+			return finished.Error
 		}
-		return finished.Error
+		transport.heardFrom(peerID)
+		return nil
 	}
 }
 

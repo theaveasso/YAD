@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/rpc"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -72,6 +73,7 @@ func TestRPCTransportRecoversFromSilentPeer(t *testing.T) {
 	defer silent.close()
 
 	transport := NewRPCTransport(map[int]string{1: listener.Addr().String()})
+	transport.silenceLimit = 150 * time.Millisecond
 	callOnce := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
@@ -82,10 +84,62 @@ func TestRPCTransportRecoversFromSilentPeer(t *testing.T) {
 	if err := callOnce(); err == nil {
 		t.Fatal("the first call went to a peer that never answers, yet it succeeded")
 	}
-	for attempt := 1; attempt <= 3; attempt++ {
+	for attempt := 1; attempt <= 5; attempt++ {
 		if err := callOnce(); err == nil {
 			return
 		}
 	}
-	t.Fatal("still timing out after 3 more calls: the dead cached connection was never dropped")
+	t.Fatal("still timing out after 5 more calls: the dead cached connection was never dropped")
+}
+
+type slowFirstAppend struct {
+	answeringHandler
+	calls atomic.Int32
+}
+
+func (slow *slowFirstAppend) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
+	if slow.calls.Add(1) == 1 {
+		time.Sleep(250 * time.Millisecond)
+	}
+	return AppendEntriesReply{Term: args.Term, Success: true}
+}
+
+type countingListener struct {
+	net.Listener
+	accepted atomic.Int32
+}
+
+func (counting *countingListener) Accept() (net.Conn, error) {
+	connection, err := counting.Listener.Accept()
+	if err == nil {
+		counting.accepted.Add(1)
+	}
+	return connection, err
+}
+
+func TestRPCTransportKeepsTheConnectionToASlowButAlivePeer(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &countingListener{Listener: inner}
+	defer listener.Close()
+	go ServeRPC(listener, &slowFirstAppend{})
+
+	transport := NewRPCTransport(map[int]string{1: listener.Addr().String()})
+	call := func(timeout time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, err := transport.AppendEntries(ctx, 1, AppendEntriesArgs{Term: 3})
+		return err
+	}
+	if err := call(100 * time.Millisecond); err == nil {
+		t.Fatal("the first call takes 250 ms on the peer; a 100 ms call should time out")
+	}
+	if err := call(time.Second); err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if count := listener.accepted.Load(); count != 1 {
+		t.Fatalf("the peer saw %d connections, want 1: a slow answer must not cost the connection (a big AppendEntries or InstallSnapshot would be cut off mid-transfer)", count)
+	}
 }
