@@ -144,3 +144,47 @@ func TestRangeCheckMetrics(t *testing.T) {
 		`yad_reads_total{group="1",operation="txn-scan",path="leader"} 1`,
 	)
 }
+
+func TestScanWithoutALimitReadsEveryPage(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.leader())
+	store.scanPage = 2
+	for _, key := range []string{"a", "b", "c", "d", "e"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=stored slot/c=stored slot/d=stored slot/e=stored" {
+		t.Fatalf("scan without a limit over pages of 2 = %q, want all five", got)
+	}
+	if len(txn.ranges) != 1 || string(txn.ranges[0].End) != "{room}slot0" {
+		t.Fatalf("recorded ranges %q, want the whole prefix", txn.ranges)
+	}
+}
+
+func TestScanFillsItsLimitPastOwnDeletes(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.leader())
+	for _, key := range []string{"a", "b", "c", "d"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	txn.Delete([]byte("{room}slot/a"))
+	txn.Delete([]byte("{room}slot/b"))
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scannedKeys(pairs); got != "slot/c=stored slot/d=stored" {
+		t.Fatalf("scan with limit 2 after deleting a and b = %q, want c and d", got)
+	}
+	short, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	short.Delete([]byte("{room}slot/a"))
+	pairs, _ = short.ScanPrefix([]byte("{room}slot/"), 3)
+	if got := scannedKeys(pairs); got != "slot/b=stored slot/c=stored slot/d=stored" {
+		t.Fatalf("scan with limit 3 after deleting a = %q, want b, c and d", got)
+	}
+}

@@ -29,6 +29,7 @@ type RemoteStore struct {
 	addresses  []string
 	httpClient *http.Client
 	retryFor   time.Duration
+	scanPage   int
 
 	clientID uint64
 	sequence atomic.Uint64

@@ -89,7 +89,8 @@ func (txn *RemoteTxn) ScanPrefix(prefix []byte, limit int) ([]kv.KV, error) {
 	return txn.Scan(PrefixRange(prefix), limit)
 }
 
-// Scan returns up to limit keys of keyRange (0 means 1000) at the snapshot, with this transaction's own writes applied, and remembers the part of the range it covered.
+// Scan returns the keys of keyRange at the snapshot with this transaction's own writes applied: all of them when limit is 0,
+// else the first limit (fewer only if the range has no more). It remembers the part of the range it covered, for a serializable commit.
 func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 	if !keyRange.valid() {
 		return nil, ErrBadRange
@@ -97,11 +98,55 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 	if err := txn.checkShard(keyRange.Start); err != nil {
 		return nil, err
 	}
-	if limit <= 0 || limit > maxChangesPerRead {
-		limit = maxChangesPerRead
+	stored := map[string]string{}
+	covered := KeyRange{Start: bytes.Clone(keyRange.Start), End: bytes.Clone(keyRange.End)}
+	from := keyRange.Start
+	for {
+		page, err := txn.scanPage(from, keyRange.End, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, pair := range page {
+			stored[string(pair.Key)] = string(pair.Value)
+			from = append(bytes.Clone(pair.Key), 0x00)
+		}
+		if len(page) < txn.pageSize(limit) {
+			break
+		}
+		covered.End = from
+		if limit > 0 && len(txn.withOwnWrites(stored, covered)) >= limit {
+			break
+		}
+		covered.End = bytes.Clone(keyRange.End)
 	}
+	visible := txn.withOwnWrites(stored, covered)
+	keys := slices.Sorted(maps.Keys(visible))
+	if limit > 0 && len(keys) > limit {
+		keys = keys[:limit]
+		covered.End = append([]byte(keys[limit-1]), 0x00)
+	}
+	txn.ranges = append(txn.ranges, covered)
+	pairs := make([]kv.KV, 0, len(keys))
+	for _, key := range keys {
+		pairs = append(pairs, kv.KV{Key: []byte(key), Value: []byte(visible[key])})
+	}
+	return pairs, nil
+}
+
+func (txn *RemoteTxn) pageSize(limit int) int {
+	size := maxChangesPerRead
+	if txn.store.scanPage > 0 {
+		size = txn.store.scanPage
+	}
+	if limit > 0 {
+		size = min(size, limit)
+	}
+	return size
+}
+
+func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, error) {
 	path := "/txn/scan?shard=" + strconv.Itoa(txn.started.Shard) + "&snapshot=" + strconv.FormatUint(txn.started.Snapshot, 10) +
-		"&start=" + url.QueryEscape(string(keyRange.Start)) + "&end=" + url.QueryEscape(string(keyRange.End)) + "&limit=" + strconv.Itoa(limit)
+		"&start=" + url.QueryEscape(string(from)) + "&end=" + url.QueryEscape(string(end)) + "&limit=" + strconv.Itoa(txn.pageSize(limit))
 	body, err := txn.store.do(http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -110,8 +155,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 	if err := json.Unmarshal(body, &page); err != nil {
 		return nil, err
 	}
-	visible := map[string]string{}
-	covered := KeyRange{Start: bytes.Clone(keyRange.Start), End: bytes.Clone(keyRange.End)}
+	pairs := make([]kv.KV, 0, len(page.Pairs))
 	for _, pair := range page.Pairs {
 		key, value := pair.Key, pair.Value
 		if pair.Base64 {
@@ -119,11 +163,13 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 				return nil, err
 			}
 		}
-		visible[key] = value
-		if page.More {
-			covered.End = append([]byte(key), 0x00)
-		}
+		pairs = append(pairs, kv.KV{Key: []byte(key), Value: []byte(value)})
 	}
+	return pairs, nil
+}
+
+func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered KeyRange) map[string]string {
+	visible := maps.Clone(stored)
 	for _, write := range txn.writes {
 		if !covered.contains([]byte(write.Key)) {
 			continue
@@ -134,17 +180,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 		}
 		visible[write.Key] = write.Value
 	}
-	keys := slices.Sorted(maps.Keys(visible))
-	if len(keys) > limit {
-		keys = keys[:limit]
-		covered.End = append([]byte(keys[limit-1]), 0x00)
-	}
-	txn.ranges = append(txn.ranges, covered)
-	pairs := make([]kv.KV, 0, len(keys))
-	for _, key := range keys {
-		pairs = append(pairs, kv.KV{Key: []byte(key), Value: []byte(visible[key])})
-	}
-	return pairs, nil
+	return visible
 }
 
 func (txn *RemoteTxn) buffer(write commitWrite) error {
