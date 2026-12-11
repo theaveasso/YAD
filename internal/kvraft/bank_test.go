@@ -12,10 +12,13 @@ import (
 	"github.com/theaveasso/YAD/internal/txnworkload"
 )
 
-type bankSession struct{ *RemoteStore }
+type bankSession struct {
+	*RemoteStore
+	isolation Isolation
+}
 
 func (session bankSession) Begin(key []byte) (txnworkload.Txn, error) {
-	txn, err := session.RemoteStore.Begin(key, IsolationSnapshot)
+	txn, err := session.RemoteStore.Begin(key, session.isolation)
 	if err != nil {
 		return nil, err
 	}
@@ -29,14 +32,14 @@ func (txn bankTxn) Finish() (bool, string, error) {
 	return outcome.Committed, outcome.Reason, err
 }
 
-func newBank(addresses []string) txnworkload.Bank {
+func newBank(addresses []string, isolation Isolation) txnworkload.Bank {
 	return txnworkload.Bank{
 		Tag: "bank", Accounts: 8, StartBalance: 100, MaxTransfer: 20,
 		Transferrers: 4, Incrementers: 3, Auditors: 2, Pause: 2 * time.Millisecond,
 		NewSession: func() txnworkload.Session {
 			store := NewRemoteStore(addresses)
 			store.retryFor = 2 * time.Second
-			return bankSession{store}
+			return bankSession{store, isolation}
 		},
 	}
 }
@@ -67,7 +70,7 @@ func (cluster *shardedCluster) killLeadersOf(ctx context.Context, shard int, kil
 	}
 }
 
-func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Report, txnworkload.Bank) {
+func runBankUnderFaults(t *testing.T, options ServerOptions, isolation Isolation, configure func(*txnworkload.Bank)) (*txnworkload.Report, txnworkload.Bank) {
 	t.Helper()
 	cluster := newShardedCluster(t, options)
 	cluster.unreliable = true
@@ -76,7 +79,8 @@ func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Repor
 	second := cluster.addGroup(2)
 	cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
 	addresses := append(append([]string{}, first.addresses...), second.addresses...)
-	bank := newBank(addresses)
+	bank := newBank(addresses, isolation)
+	configure(&bank)
 	setup := bank.NewSession()
 	if err := bank.Setup(setup); err != nil {
 		t.Fatal(err)
@@ -128,7 +132,7 @@ func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Repor
 }
 
 func TestBankTransfersKeepTheTotalUnderFaults(t *testing.T) {
-	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond})
+	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond}, IsolationSnapshot, func(*txnworkload.Bank) {})
 	if err := report.Check(bank); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +147,7 @@ func TestBankCatchesLostUpdatesWithoutConflictCheck(t *testing.T) {
 	for _, url := range cluster.urls {
 		addresses = append(addresses, strings.TrimPrefix(url, "http://"))
 	}
-	bank := newBank(addresses)
+	bank := newBank(addresses, IsolationSnapshot)
 	setup := bank.NewSession()
 	if err := bank.Setup(setup); err != nil {
 		t.Fatal(err)
@@ -155,6 +159,39 @@ func TestBankCatchesLostUpdatesWithoutConflictCheck(t *testing.T) {
 	err := report.Check(bank)
 	if err == nil {
 		t.Fatalf("with first-committer-wins switched off the bank workload found nothing wrong: %v", report)
+	}
+	t.Logf("caught, as it should be: %v", err)
+}
+
+func TestSerializableBankAndBookingsUnderFaults(t *testing.T) {
+	options := ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond, MinIsolation: IsolationSerializable}
+	report, bank := runBankUnderFaults(t, options, IsolationSerializable, func(bank *txnworkload.Bank) {
+		bank.Incrementers, bank.Bookers, bank.Slots = 1, 2, 4
+	})
+	if err := report.Check(bank); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBookingsCatchPhantomsUnderSnapshotIsolation(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	var addresses []string
+	for _, url := range cluster.urls {
+		addresses = append(addresses, strings.TrimPrefix(url, "http://"))
+	}
+	bank := newBank(addresses, IsolationSnapshot)
+	bank.Transferrers, bank.Incrementers, bank.Bookers, bank.Slots = 0, 0, 4, 2
+	setup := bank.NewSession()
+	if err := bank.Setup(setup); err != nil {
+		t.Fatal(err)
+	}
+	setup.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	report := bank.Run(ctx)
+	err := report.Check(bank)
+	if err == nil {
+		t.Fatalf("under snapshot isolation the bookers never double-booked a slot: %v", report)
 	}
 	t.Logf("caught, as it should be: %v", err)
 }

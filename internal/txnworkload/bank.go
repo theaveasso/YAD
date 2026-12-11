@@ -17,6 +17,7 @@ import (
 type Txn interface {
 	Get(key []byte) ([]byte, error)
 	Put(key, value []byte) error
+	Delete(key []byte) error
 	ScanPrefix(prefix []byte, limit int) ([]kv.KV, error)
 	Finish() (committed bool, abortReason string, err error)
 }
@@ -38,6 +39,8 @@ type Bank struct {
 	Pause        time.Duration
 	NewSession   func() Session
 	MaxTransfer  int
+	Bookers      int
+	Slots        int
 }
 
 // Report counts what happened; Check says whether an invariant broke.
@@ -54,6 +57,10 @@ type Report struct {
 	FinalTotal       int
 	FinalCounter     int
 	FinalCheckFailed error
+
+	Bookings          int
+	Cancellations     int
+	BookingViolations []string
 }
 
 func (bank Bank) account(number int) []byte {
@@ -178,11 +185,20 @@ func (bank Bank) audit(session Session, report *Report) {
 	if err != nil {
 		return
 	}
+	var doubleBooked []string
+	if bank.Bookers > 0 {
+		if doubleBooked, err = bank.doubleBookedSlots(txn); err != nil {
+			return
+		}
+	}
 	report.mu.Lock()
 	defer report.mu.Unlock()
 	report.Audits++
 	if total != bank.total() {
 		report.AuditViolations = append(report.AuditViolations, fmt.Sprintf("audit %d: total %d, want %d", report.Audits, total, bank.total()))
+	}
+	for _, slot := range doubleBooked {
+		report.BookingViolations = append(report.BookingViolations, fmt.Sprintf("audit %d: %s", report.Audits, slot))
 	}
 }
 
@@ -211,6 +227,9 @@ func (bank Bank) Run(ctx context.Context) *Report {
 	}
 	for range bank.Auditors {
 		bank.loop(ctx, bank.audit, report, &running)
+	}
+	for range bank.Bookers {
+		bank.loop(ctx, bank.book, report, &running)
 	}
 	running.Wait()
 	report.FinalCheckFailed = bank.readFinal(report)
@@ -243,6 +262,8 @@ func (report *Report) Check(bank Bank) error {
 	switch {
 	case report.FinalCheckFailed != nil:
 		return fmt.Errorf("could not read the final state: %w", report.FinalCheckFailed)
+	case len(report.BookingViolations) > 0:
+		return fmt.Errorf("%d audits saw a double booking, first: %s", len(report.BookingViolations), report.BookingViolations[0])
 	case len(report.AuditViolations) > 0:
 		return fmt.Errorf("%d audits saw a wrong total, first: %s", len(report.AuditViolations), report.AuditViolations[0])
 	case report.FinalTotal != bank.total():
@@ -256,6 +277,6 @@ func (report *Report) Check(bank Bank) error {
 }
 
 func (report *Report) String() string {
-	return fmt.Sprintf("%d commits, aborts %v, %d unknown outcomes, %d audits, counter %d (acked %d, unknown %d), final total %d",
-		report.Commits, report.Aborts, report.UnknownOutcomes, report.Audits, report.FinalCounter, report.CounterAcked, report.CounterUnknown, report.FinalTotal)
+	return fmt.Sprintf("%d commits, aborts %v, %d unknown outcomes, %d audits, counter %d (acked %d, unknown %d), final total %d, %d bookings and %d cancellations committed",
+		report.Commits, report.Aborts, report.UnknownOutcomes, report.Audits, report.FinalCounter, report.CounterAcked, report.CounterUnknown, report.FinalTotal, report.Bookings, report.Cancellations)
 }
