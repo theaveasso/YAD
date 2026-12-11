@@ -288,10 +288,17 @@ func TestBackupGroupClientFreezesCapturesAndThaws(t *testing.T) {
 		t.Fatalf("the put during the freeze failed instead of waiting: %v", err)
 	}
 	t.Logf("a put that arrived during the freeze finished %v after it started", time.Since(started).Round(time.Millisecond))
-	shortCtx, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancelShort()
-	if _, err := client.Capture(shortCtx, servers[:1], "b1"); err == nil {
-		t.Fatal("captured after the thaw")
+	for _, server := range servers {
+		refused := false
+		for deadline := time.Now().Add(2 * time.Second * slowdown()); !refused && time.Now().Before(deadline); {
+			shortCtx, cancelShort := context.WithTimeout(ctx, 300*time.Millisecond)
+			_, err := client.Capture(shortCtx, []string{server}, "b1")
+			cancelShort()
+			refused = err != nil
+		}
+		if !refused {
+			t.Fatalf("%s still captures under b1 long after the thaw", server)
+		}
 	}
 
 	wrongToken := NewBackupGroupClient("wrong")

@@ -424,11 +424,18 @@ is backed up mid-move and finishes moving after the restore.
 
 **A restore starts a new incarnation.** `make restore` checks every object (SHA-256,
 storage format, protocol, every shard held by exactly one group, the groups' configs
-match the controller's), refuses while any YAD pod or disk exists, writes
-`restore/current.json` and scales the StatefulSets back up. Each node with an empty
-disk claims its one fresh start, seeds from its group's object and may vote at once
-(every replica starts from the same bytes). A node that loses its disk again later
-waits for the leader as in M5. A disk from before the restore refuses to start.
+match the controller's), refuses while any YAD pod or disk exists, takes the next
+**generation** (`restore/generations/<N>.json`, written only if absent, so of two
+restores started at once exactly one wins), writes `restore/current.json` and scales
+the StatefulSets back up. Each node with an empty disk claims its one fresh start,
+seeds from its group's object and may vote at once (every replica starts from the
+same bytes, at Raft term `generation × 2^20 + backup term`). A node that loses its
+disk again later waits for the leader as in M5. A disk from before the restore
+refuses to start, and so does any disk with data while the bucket can't be read
+(Kubernetes retries); its old, lower term could never win a vote anyway. A backup
+taken after a restore restores like any other (the generation goes above every
+clock in it). If every replica of a group crashed between claiming and seeding, run
+the restore again.
 
 | What | After a restore |
 |---|---|
@@ -443,9 +450,11 @@ waits for the leader as in M5. A disk from before the restore refuses to start.
 | `--list-backups` | finished backups (those with a manifest) |
 | `--verify-backup <id>` | download and check every object |
 | `--restore-from-s3 <id>` | verify, refuse if a node of the backup still answers, make it the next incarnation |
+| `--force` | with `--restore-from-s3`: go ahead although some nodes couldn't be reached to check they are stopped |
 
-From the host, `--restore-from-s3` can't reach pods inside kind, so it can't see a
-running cluster there; use `make restore`, which refuses while YAD pods or PVCs exist.
+`--restore-from-s3` counts a node as stopped only if its address refuses the
+connection. From the host, kind's pod names don't resolve, so it refuses unless
+`--force`; `make restore` checks for YAD pods and PVCs itself and then passes `--force`.
 
 Backups need every replica of every group on this build (protocol level 2, shown in
 `/status`). Each new controller config is also copied to

@@ -112,7 +112,7 @@ A backup without a manifest doesn't exist (`--list-backups` doesn't show it): if
 
 1. downloads and checks everything again (SHA-256, format, protocol, the cut),
 2. asks each server address of the backup's newest config, and the controller, for `/status` with a 1 s timeout, and refuses if anything answers ("still answer"),
-3. writes `restore/current.json` with a new restore id and `generation = previous + 1`.
+3. takes the next generation with a conditional write and then writes `restore/current.json` (fix pass, below).
 
 Then the StatefulSets scale back to 3, and each pod decides at startup (`prepareStart` in `cmd/yad-server/startup.go`):
 
@@ -120,7 +120,7 @@ Then the StatefulSets scale back to 3, and each pod decides at startup (`prepare
 |---|---|
 | has data from this incarnation | starts normally |
 | has data from another incarnation | **refuses to start**: "this disk belongs to incarnation X, but the cluster was restored from backup B as incarnation Y" |
-| has data, and S3 can't be reached | starts with a warning (an S3 outage must not take a healthy cluster down) |
+| has data, and S3 can't be reached | **exits** and Kubernetes retries: it can't tell whether the disk is from before a restore (fix pass; see below) |
 | empty, and its group is in the backup, first time | **claims its fresh start**, seeds from the backup and may vote at once |
 | empty, and its fresh start was already claimed | waits for the leader, like M5 |
 | empty, its group isn't in the backup | starts as a new member, like M5 |
@@ -166,10 +166,10 @@ txnState.Holds = nil                                            // nobody's open
 | `TestSeedForFullRestoreVotesAtOnce` (raft) | a seeded node grants a vote immediately; M5's seed still doesn't |
 | `TestFreeze*`, `TestCaptureNeedsItsFreezeAndClearsFreezes`, `TestInspectRefusesANewerProtocol`, `TestPrepareFullRestoreMovesEveryOldPositionBelowTheFloor`, `TestBackupGroupClientFreezesCapturesAndThaws` (kvraft) | writes refused while frozen and the duplicate table untouched; freeze refused below protocol 2; expiry by logged time; capture only under its own freeze; clock jump, 410, `snapshot_too_old`; a frozen put through HTTP finishes ~410 ms later; a wrong token is refused |
 | `TestFirstStartOfARestoreSeedsWithoutWaitingSecondStartWaits`, `TestDiskOfAnotherIncarnationRefusesToStart`, `TestUnreachableBucket`, `TestSeedRefusesAChangedObject`, `TestGroupMissingFromTheBackupStartsNew`, `TestControllerSeedsTheBackedUpHistory`, `TestStartWithoutARestoreUsesTheOriginalPrefix` (yad-server) | every row of the startup table above, including a bad SHA-256 and an unreachable bucket |
-| `TestFullClusterRestoreFromS3` (yad-server, not `-short`) | the run at the top: 9 processes, keys, a bank, a change feed, a shard mid-move, backup, a live restore refused, every disk deleted, the stall shown, two broken manifests refused, restore, then keys, ownership, bank, feed, linearizability, a stale disk, a second wipe. 22 s; three more runs paused writes 36, 235 and 187 ms |
+| `TestFullClusterRestoreFromS3` (yad-server, not `-short`; CI job `heavy`) | the run at the top: 9 processes, keys, a bank, a change feed, a shard mid-move, backup, a live restore refused, every disk deleted, the stall shown, two broken manifests refused, restore, then keys, ownership, bank, feed, linearizability, a stale disk, a second wipe, and then a second backup and restore. 25 s |
 | `TestE2EFullClusterRestoreFromBackup` (kind) | the same on Kubernetes through `make restore`, with the bucket on Floci; first `make restore` against the live cluster must refuse and leave the marker alone (checked by hand on this run: refused, exit 2, listing the 9 pods and PVCs) |
 
-`go test -race -short ./...` stays under the 300 s budget: kvraft 184.6 s, raft 112 s locally. The 22 s process test is skipped under `-short`.
+`go test -race -short ./...`: kvraft 120 s and raft 112 s locally after the fix pass (the five fault runs moved to the `heavy` job). CI numbers are in the fix-pass section.
 
 ## What went wrong on the way
 
@@ -186,6 +186,20 @@ txnState.Holds = nil                                            // nobody's open
 | `restore_test.go` (M5) looked for snapshots under `groups/` | After a restore they live under `restores/<rid>/groups/` | It reads `restore/current.json` first; the new e2e file sorts first, so the M5 test runs in a restored cluster (this run was stopped before it got there) |
 | (review) Reading the backup object after claiming | A bad object would use up the node's claim and leave it waiting forever | Read and check first, then claim |
 
+## The fix pass: what a fresh review found
+
+A reviewer who hadn't seen the design read the code cold. The freeze, the cut rule, the expiry in the log, the manifest checks and the clock jump held up. Five things didn't:
+
+| Finding | Why it was wrong | Fix | Test (red, then green) |
+|---|---|---|---|
+| **A backup taken after a restore could never be restored** (critical) | `--verify-backup` dry-ran `PrepareFullRestore(data, 1)`, and after the first restore every clock is already above 2^40, generation 1's start | The next generation is the largest of: current + 1, every generation ever taken + 1, and (highest clock in the backup >> 40) + 1. That also covers a bucket that lost `restore/current.json` | `TestFullClusterRestoreFromS3` now restores twice: write 50 keys after the first restore, back up, delete every disk, restore again. On the old code: "shard 0's clock 1099511627842 already reached generation 1's start". Now: generation 2, 250 keys back, clocks at 2^41 |
+| **A stale disk could fork the restored cluster** while S3 was down | Ruling 10 let a disk with data start when the bucket couldn't be read. Its Raft term is usually *higher* than the backup's, so it could win an election and overwrite the restored log; Raft knows nothing about incarnations | Fail closed: no bucket, no start. And a fence: seeded nodes start at term `generation << 20 + backup term`, so an old disk's log is never "up to date enough" to get their vote | `TestUnreachableBucket` (now must refuse), `TestRestoredNodesRefuseAVoteFromAStaleDisk` (candidate at term 500, log term 400: the seeded node voted for it before the fence) |
+| **Two restores at once** could both write generation N with different restore ids, and pods of one group could seed from different backups | Read `restore/current.json`, add 1, write it: a read-then-write race | `restore/generations/<N>.json` is written with `If-None-Match: *`; the loser gets "another restore took generation N first" and changes nothing. `restore/current.json` must match its generation's file. Claims use the same conditional write. I checked Floci by hand: the second conditional put is refused | `TestConcurrentRestoresExactlyOneWins` (both restores read before either writes: 0 of 2 failed before, exactly 1 now), `TestCurrentMustMatchItsGeneration`, `TestPutIfAbsentRefusesAnExistingKey` |
+| **The liveness probe passed when it could reach nothing** | Any error counted as "not running", including "no such host" | Only "connection refused" means stopped; no such host or no answer means "can't tell", and the tool refuses unless `--force` | `TestProbeTellsStoppedFromUnreachable` (on Windows "refused" is error 10061, not `ECONNREFUSED`: the first run counted it as unknown), `TestRestoreRefusesWhenItCannotSeeTheCluster` |
+| **The full-restore test never ran in CI**, and kvraft's `-race` run was close to the 300 s budget with fault tests that failed on slow runners | The process test is skipped under `-short`; the fault tests waited 10 s for groups to settle while one migration step takes up to 4 s | A second CI job, `heavy`, runs the full-restore test and the five fault runs without `-race` and without `-short`; under `-short` they are skipped. Settle deadlines are ×3 under `-race` or on CI | CI: both jobs green (numbers below) |
+
+The `-race` run also turned up a data race older than M9d: `NewServer` started its background goroutines (M9c's protocol gate reads `server.state`) before it had set `server.state`. One run in 20 of `TestRangedTransactionSpansAShardMove` failed on it; with the goroutines started after the setup, 20 of 20 pass.
+
 ---
 
 ## Limits (on purpose), and what's next
@@ -195,7 +209,9 @@ txnState.Holds = nil                                            // nobody's open
 - **One object per group.** The state is held in memory and copied as one gob; fine for this size, not for gigabytes.
 - **Restoring only the controller** while keeping the groups' newer data is not supported (every controller config is copied to S3 as it is made, so the data is there for it).
 - **A crash between claiming and seeding** leaves that node waiting; with all three of a group in that window, the group stalls again. The window is one local write.
-- **`--restore-from-s3` checks that nothing answers**, not that every disk is gone, and from outside the cluster network (the host, for kind) it can't reach the pods at all, so its check finds nothing. `scripts/restore.sh` adds the real check on Kubernetes (no YAD pods, no YAD PVCs), and the e2e test runs `make restore` against the live cluster first to prove it refuses. Running the tool by hand against a live cluster would write a restore marker, and every pod would then refuse to start at its next restart.
+- **`--restore-from-s3` checks that nothing answers**, not that every disk is gone. From outside the cluster network (the host, for kind) it can't resolve the pods, so it refuses unless `--force`; `scripts/restore.sh` checks for YAD pods and PVCs itself and then passes `--force`. The e2e test runs `make restore` against the live cluster first to prove it refuses.
+- **An S3 outage keeps restarting pods down** until the bucket answers (the price of refusing stale disks).
+- **Freeze expiry trusts the leader's clock** (a skewed leader thaws early or late, still the same on every replica); read-only log commands are refused while frozen; reading the controller history is one call per config inside the freeze; `--list-backups` sorts by label, not time.
 - **The internal token guards `/admin/backup`.** Anyone with it can pause writes for up to 30 s.
 - **Next:** this is the last milestone of the plan.
 
