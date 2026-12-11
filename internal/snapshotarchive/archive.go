@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	keyPrefix      = "snapshots/"
-	initialisedKey = "cluster/initialised"
+	snapshotFolder = "snapshots/"
+	initialisedKey = "initialised"
 )
 
 // ObjectStore is the part of an S3 client the archive needs.
@@ -32,20 +32,21 @@ type Snapshot struct {
 
 // Archive stores and finds snapshots in an ObjectStore.
 type Archive struct {
-	store ObjectStore
+	store  ObjectStore
+	prefix string
 }
 
-// New returns an archive backed by store.
-func New(store ObjectStore) *Archive {
-	return &Archive{store: store}
+// New returns an archive backed by store that keeps every object under prefix (e.g. "groups/2/").
+func New(store ObjectStore, prefix string) *Archive {
+	return &Archive{store: store, prefix: prefix}
 }
 
-func objectKey(snapshot Snapshot) string {
-	return fmt.Sprintf("%snode-%d/%020d-%d.snap", keyPrefix, snapshot.NodeID, snapshot.Index, snapshot.Term)
+func (archive *Archive) objectKey(snapshot Snapshot) string {
+	return fmt.Sprintf("%s%snode-%d/%020d-%d.snap", archive.prefix, snapshotFolder, snapshot.NodeID, snapshot.Index, snapshot.Term)
 }
 
-func parseObjectKey(key string) (Snapshot, bool) {
-	rest, found := strings.CutPrefix(key, keyPrefix+"node-")
+func (archive *Archive) parseObjectKey(key string) (Snapshot, bool) {
+	rest, found := strings.CutPrefix(key, archive.prefix+snapshotFolder+"node-")
 	if !found {
 		return Snapshot{}, false
 	}
@@ -72,12 +73,12 @@ func parseObjectKey(key string) (Snapshot, bool) {
 
 // Upload stores snapshot under its node's prefix.
 func (archive *Archive) Upload(ctx context.Context, snapshot Snapshot) error {
-	return archive.store.Put(ctx, objectKey(snapshot), snapshot.Data)
+	return archive.store.Put(ctx, archive.objectKey(snapshot), snapshot.Data)
 }
 
 // Newest downloads the newest snapshot (highest index, then term) from any node that passes check.
 func (archive *Archive) Newest(ctx context.Context, check func([]byte) error) (snapshot Snapshot, found bool, err error) {
-	keys, err := archive.store.List(ctx, keyPrefix)
+	keys, err := archive.store.List(ctx, archive.prefix+snapshotFolder)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
@@ -87,7 +88,7 @@ func (archive *Archive) Newest(ctx context.Context, check func([]byte) error) (s
 	}
 	var candidates []candidate
 	for _, key := range keys {
-		if parsed, ok := parseObjectKey(key); ok {
+		if parsed, ok := archive.parseObjectKey(key); ok {
 			candidates = append(candidates, candidate{snapshot: parsed, key: key})
 		}
 	}
@@ -114,14 +115,14 @@ func (archive *Archive) Newest(ctx context.Context, check func([]byte) error) (s
 
 // MarkInitialised records that this cluster has committed at least one entry.
 func (archive *Archive) MarkInitialised(ctx context.Context) error {
-	return archive.store.Put(ctx, initialisedKey, []byte("1"))
+	return archive.store.Put(ctx, archive.prefix+initialisedKey, []byte("1"))
 }
 
 // Initialised reports whether MarkInitialised was ever called for this bucket.
 func (archive *Archive) Initialised(ctx context.Context) (bool, error) {
-	keys, err := archive.store.List(ctx, initialisedKey)
+	keys, err := archive.store.List(ctx, archive.prefix+initialisedKey)
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(keys, initialisedKey), nil
+	return slices.Contains(keys, archive.prefix+initialisedKey), nil
 }

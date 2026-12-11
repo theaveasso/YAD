@@ -25,7 +25,7 @@ func endpointFor(settings archiveSettings) string {
 	return "https://s3." + settings.region + ".amazonaws.com"
 }
 
-func newArchive(settings archiveSettings, getenv func(string) string) (*snapshotarchive.Archive, error) {
+func newArchive(settings archiveSettings, group int, getenv func(string) string) (*snapshotarchive.Archive, error) {
 	if settings.bucket == "" {
 		return nil, nil
 	}
@@ -39,7 +39,7 @@ func newArchive(settings archiveSettings, getenv func(string) string) (*snapshot
 		Bucket:      settings.bucket,
 		Credentials: credentials,
 	})
-	return snapshotarchive.New(client), nil
+	return snapshotarchive.New(client, fmt.Sprintf("groups/%d/", group)), nil
 }
 
 func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error) (restoredIndex int, err error) {

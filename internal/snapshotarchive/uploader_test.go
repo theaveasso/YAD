@@ -27,7 +27,7 @@ func metricsText(uploader *Uploader) string {
 
 func startUploader(t *testing.T, store *memoryStore, nodeID int) *Uploader {
 	t.Helper()
-	uploader := NewUploader(New(store), nodeID)
+	uploader := NewUploader(New(store, ""), nodeID)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go uploader.Run(ctx)
@@ -86,7 +86,7 @@ func TestUploaderKeepsOnlyNewestPending(t *testing.T) {
 }
 
 func TestRestoredIndexMetric(t *testing.T) {
-	uploader := NewUploader(New(newMemoryStore()), 1)
+	uploader := NewUploader(New(newMemoryStore(), ""), 1)
 	if !strings.Contains(metricsText(uploader), "yad_snapshot_restored_index 0\n") {
 		t.Fatalf("metrics before a restore:\n%s", metricsText(uploader))
 	}

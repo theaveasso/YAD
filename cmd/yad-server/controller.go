@@ -1,0 +1,38 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+
+	"github.com/theaveasso/YAD/internal/raft"
+	"github.com/theaveasso/YAD/internal/shardctrl"
+)
+
+func runController(settings nodeSettings) error {
+	resolved, err := resolve(settings)
+	if err != nil {
+		return err
+	}
+	dataDir := settings.dataDir
+	if dataDir == "" {
+		dataDir = fmt.Sprintf("./data/controller%d", settings.id)
+	}
+	persister, err := raft.NewFilePersister(filepath.Join(dataDir, "raft"))
+	if err != nil {
+		return err
+	}
+	applyCh := make(chan raft.ApplyMsg)
+	node, err := raft.NewNode(raft.DefaultConfig(settings.id, resolved.peerIDs), raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
+	if err != nil {
+		return err
+	}
+	go raft.ServeRPC(resolved.raftListener, node)
+	server := shardctrl.NewServer(node, applyCh)
+	node.Start()
+	defer node.Stop()
+
+	log.Printf("controller %d: raft on %s, http on %s, data in %s", settings.id, resolved.raftListen, resolved.httpListen, dataDir)
+	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: shardctrl.NewHTTPHandler(server, settings.id, resolved.httpAddresses)}, settings.id)
+}

@@ -20,12 +20,27 @@ import (
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/raft"
+	"github.com/theaveasso/YAD/internal/shardctrl"
 	"github.com/theaveasso/YAD/internal/snapshotarchive"
 )
 
 const restoreTimeout = time.Minute
 
+type nodeSettings struct {
+	id           int
+	group        int
+	role         string
+	peers        string
+	peerHTTP     string
+	httpListen   string
+	dataDir      string
+	controller   string
+	maxRaftState int
+	archive      archiveSettings
+}
+
 func main() {
+	var settings nodeSettings
 	id := flag.Int("id", 0, "this node's ID")
 	idFromHostname := flag.Bool("id-from-hostname", false, "take the node ID from the number at the end of the hostname (yad-2 is node 2); overrides --id")
 	peersFlag := flag.String("peers", "0=127.0.0.1:7000,1=127.0.0.1:7001,2=127.0.0.1:7002", "Raft address of every node: id=host:port,...")
@@ -33,7 +48,10 @@ func main() {
 	httpListen := flag.String("http", "", "HTTP listen address (default: this node's entry in --peer-http)")
 	dataDir := flag.String("dir", "", "data directory (default: ./data/node<id>)")
 	maxRaftState := flag.Int("max-raft-state", 1<<20, "snapshot once the Raft state grows past this many bytes (0 = never)")
-	var archive archiveSettings
+	flag.StringVar(&settings.role, "role", "data", "data: serve keys as one replica of --group; controller: be one replica of the shard controller")
+	flag.IntVar(&settings.group, "group", 1, "replica group ID of this data node (1, 2, ...)")
+	flag.StringVar(&settings.controller, "controller", "", "HTTP addresses of the shard controller replicas, comma separated; empty = one group owns every shard")
+	archive := &settings.archive
 	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
 	flag.StringVar(&archive.bucket, "s3-bucket", "", "S3 bucket for snapshots; empty disables upload and restore. Login from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY")
 	flag.StringVar(&archive.region, "s3-region", "us-east-1", "S3 region")
@@ -49,7 +67,8 @@ func main() {
 		}
 	}
 
-	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState, archive); err != nil {
+	settings.id, settings.peers, settings.peerHTTP, settings.httpListen, settings.dataDir, settings.maxRaftState = *id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState
+	if err := run(settings); err != nil {
 		log.Fatalf("yad-server: %v", err)
 	}
 }
@@ -81,37 +100,63 @@ func listenAddressFor(advertised string) (string, error) {
 	return ":" + port, nil
 }
 
-func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftState int, archiveFlags archiveSettings) error {
-	archive, err := newArchive(archiveFlags, os.Getenv)
-	if err != nil {
-		return err
-	}
+type resolvedNode struct {
+	raftAddresses map[int]string
+	httpAddresses map[int]string
+	peerIDs       []int
+	httpListen    string
+	raftListener  net.Listener
+	raftListen    string
+}
 
-	raftAddresses, err := parseAddresses(peersFlag)
-	if err != nil {
-		return err
+func resolve(settings nodeSettings) (resolvedNode, error) {
+	var node resolvedNode
+	var err error
+	if node.raftAddresses, err = parseAddresses(settings.peers); err != nil {
+		return node, err
 	}
-	httpAddresses, err := parseAddresses(peerHTTPFlag)
-	if err != nil {
-		return err
+	if node.httpAddresses, err = parseAddresses(settings.peerHTTP); err != nil {
+		return node, err
 	}
-	if _, known := raftAddresses[id]; !known {
-		return fmt.Errorf("--id %d is not in --peers", id)
+	if _, known := node.raftAddresses[settings.id]; !known {
+		return node, fmt.Errorf("--id %d is not in --peers", settings.id)
 	}
-	if httpListen == "" {
-		if httpListen, err = listenAddressFor(httpAddresses[id]); err != nil {
-			return err
+	node.httpListen = settings.httpListen
+	if node.httpListen == "" {
+		if node.httpListen, err = listenAddressFor(node.httpAddresses[settings.id]); err != nil {
+			return node, err
 		}
+	}
+	for peerID := range node.raftAddresses {
+		node.peerIDs = append(node.peerIDs, peerID)
+	}
+	slices.Sort(node.peerIDs)
+	if node.raftListen, err = listenAddressFor(node.raftAddresses[settings.id]); err != nil {
+		return node, err
+	}
+	node.raftListener, err = net.Listen("tcp", node.raftListen)
+	return node, err
+}
+
+func run(settings nodeSettings) error {
+	if settings.role == "controller" {
+		return runController(settings)
+	}
+	if settings.role != "data" {
+		return fmt.Errorf("--role %q: want data or controller", settings.role)
+	}
+	id, dataDir, maxRaftState := settings.id, settings.dataDir, settings.maxRaftState
+	archive, err := newArchive(settings.archive, settings.group, os.Getenv)
+	if err != nil {
+		return err
+	}
+	resolved, err := resolve(settings)
+	if err != nil {
+		return err
 	}
 	if dataDir == "" {
 		dataDir = fmt.Sprintf("./data/node%d", id)
 	}
-
-	var peerIDs []int
-	for peerID := range raftAddresses {
-		peerIDs = append(peerIDs, peerID)
-	}
-	slices.Sort(peerIDs)
 
 	store, err := lsm.Open(dataDir, lsm.DefaultOptions())
 	if err != nil {
@@ -119,21 +164,18 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 	}
 	defer store.Close()
 
-	raftListen, err := listenAddressFor(raftAddresses[id])
-	if err != nil {
-		return err
-	}
-	raftListener, err := net.Listen("tcp", raftListen)
-	if err != nil {
-		return err
-	}
-
 	applyCh := make(chan raft.ApplyMsg)
 	persister, err := raft.NewFilePersister(filepath.Join(dataDir, "raft"))
 	if err != nil {
 		return err
 	}
-	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState}
+	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group}
+	if settings.controller != "" {
+		options.Controller = shardctrl.NewClient(strings.Split(settings.controller, ","))
+		for _, peerID := range resolved.peerIDs {
+			options.GroupServers = append(options.GroupServers, resolved.httpAddresses[peerID])
+		}
+	}
 	if archive != nil {
 		uploader := snapshotarchive.NewUploader(archive, id)
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
@@ -149,11 +191,11 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 		options.OnSnapshot = uploader.Offer
 		options.ExtraMetrics = uploader.WritePrometheus
 	}
-	node, err := raft.NewNode(raft.DefaultConfig(id, peerIDs), raft.NewRPCTransport(raftAddresses), persister, applyCh)
+	node, err := raft.NewNode(raft.DefaultConfig(id, resolved.peerIDs), raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
 	if err != nil {
 		return err
 	}
-	go raft.ServeRPC(raftListener, node)
+	go raft.ServeRPC(resolved.raftListener, node)
 	if archive != nil {
 		markCtx, stopMarking := context.WithCancel(context.Background())
 		defer stopMarking()
@@ -163,14 +205,17 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 		}, time.Second)
 	}
 	server := kvraft.NewServer(node, store, applyCh, persister, options)
+	defer server.Close()
 	node.Start()
 	defer node.Stop()
 
-	httpServer := &http.Server{Addr: httpListen, Handler: kvraft.NewHTTPHandler(server, id, httpAddresses)}
+	log.Printf("node %d of group %d: raft on %s, http on %s, data in %s", id, settings.group, resolved.raftListen, resolved.httpListen, dataDir)
+	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: kvraft.NewHTTPHandler(server, id, resolved.httpAddresses)}, id)
+}
+
+func serveUntilSignal(httpServer *http.Server, id int) error {
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.ListenAndServe() }()
-	log.Printf("node %d: raft on %s, http on %s, data in %s", id, raftListen, httpListen, dataDir)
-
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	select {
