@@ -167,6 +167,9 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		for _, operation := range operationNames {
 			latencies[operation].WritePrometheus(response, "yad_request_duration_seconds", `operation="`+operation+`"`)
 		}
+		if server.options.ExtraMetrics != nil {
+			server.options.ExtraMetrics(response)
+		}
 	})
 
 	return mux

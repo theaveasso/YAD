@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -26,7 +27,11 @@ type applyResult struct {
 
 type ServerOptions struct {
 	MaxRaftStateBytes int
-	unsafeLocalReads  bool
+	// OnSnapshot is called on the apply goroutine after each local snapshot; it must not block.
+	OnSnapshot func(index, term int, data []byte)
+	// ExtraMetrics writes more Prometheus lines at the end of /metrics.
+	ExtraMetrics     func(io.Writer)
+	unsafeLocalReads bool
 }
 
 type Server struct {
@@ -160,7 +165,10 @@ func (server *Server) snapshotIfNeeded(index int) {
 	if err != nil {
 		panic(err)
 	}
-	server.node.Snapshot(index, data)
+	term, taken := server.node.Snapshot(index, data)
+	if taken && server.options.OnSnapshot != nil {
+		server.options.OnSnapshot(index, term, data)
+	}
 }
 
 func (server *Server) applyMessage(message raft.ApplyMsg) {
