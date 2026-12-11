@@ -40,6 +40,7 @@ type shardedCluster struct {
 
 	mu     sync.Mutex
 	groups map[int]*shardedGroup
+	faults sync.Mutex
 }
 
 func startControllers(t *testing.T) []string {
@@ -155,6 +156,11 @@ func (cluster *shardedCluster) start(group *shardedGroup, id int) {
 }
 
 func (cluster *shardedCluster) crash(group *shardedGroup, id int) {
+	cluster.faults.Lock()
+	defer cluster.faults.Unlock()
+	if group.isCrashed(id) {
+		return
+	}
 	group.network.Disconnect(id)
 	group.mu.Lock()
 	group.handlers[id] = nil
@@ -165,6 +171,11 @@ func (cluster *shardedCluster) crash(group *shardedGroup, id int) {
 }
 
 func (cluster *shardedCluster) restart(group *shardedGroup, id int) {
+	cluster.faults.Lock()
+	defer cluster.faults.Unlock()
+	if !group.isCrashed(id) {
+		return
+	}
 	cluster.start(group, id)
 	group.network.Connect(id)
 }
