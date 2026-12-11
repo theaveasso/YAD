@@ -100,12 +100,12 @@ func TestInstallShardOnceWithItsDuplicateTable(t *testing.T) {
 	if server.state.Status[shard] != shardPulling {
 		t.Fatal("an install for an old config was applied")
 	}
-	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 2, Shard: shard, Pairs: pairs, LastSequence: map[uint64]uint64{9: 4}})
+	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 2, Shard: shard, Pairs: pairs, LastSequence: map[uint64]uint64{9: 4}, TxnState: shardTxnState{Clock: 1}})
 	if server.state.Status[shard] != shardConfirming {
 		t.Fatalf("shard is %v after install, want confirming", server.state.Status[shard])
 	}
 	later := []kv.KV{{Key: storageKey(shard, key, 2), Value: encodeVersion([]byte("second install"), false)}}
-	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 2, Shard: shard, Pairs: later})
+	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 2, Shard: shard, Pairs: later, TxnState: shardTxnState{Clock: 2}})
 	if result := server.applyCommand(Command{Operation: OperationGet, Key: key}); string(result.value) != "moved" {
 		t.Fatalf("value %q, want the first install's", result.value)
 	}

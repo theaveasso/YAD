@@ -125,6 +125,9 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 			if strings.Contains(string(responseBody), ErrCrossShard.Error()) {
 				return nil, ErrCrossShard
 			}
+			if strings.Contains(string(responseBody), ErrBadCommit.Error()) {
+				return nil, ErrBadCommit
+			}
 			return nil, kv.ErrEmptyKey
 		case http.StatusGone:
 			return nil, ErrSnapshotTooOld

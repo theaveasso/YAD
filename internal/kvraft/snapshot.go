@@ -17,6 +17,7 @@ func encodeSnapshot(store kv.Store, state groupState) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	pairs = appliedVersions(pairs, state.clocks())
 	var buffer bytes.Buffer
 	if err := gob.NewEncoder(&buffer).Encode(storeSnapshot{Pairs: pairs, State: state}); err != nil {
 		return nil, err

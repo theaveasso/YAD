@@ -1,15 +1,12 @@
 package kvraft
 
 import (
-	"math"
-
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
 const (
 	versionValue     byte = 1
 	versionTombstone byte = 2
-	newestSnapshot        = math.MaxUint64
 )
 
 type shardTxnState struct {
@@ -77,7 +74,7 @@ func (server *Server) visibleVersion(shard int, key []byte, snapshot uint64) (va
 }
 
 func (server *Server) newestValue(shard int, key []byte) ([]byte, error) {
-	value, _, found, err := server.visibleVersion(shard, key, newestSnapshot)
+	value, _, found, err := server.visibleVersion(shard, key, server.state.Txn[shard].Clock)
 	if err == nil && !found {
 		err = kv.ErrNotFound
 	}
@@ -85,8 +82,27 @@ func (server *Server) newestValue(shard int, key []byte) ([]byte, error) {
 }
 
 func (server *Server) newestCommitTs(shard int, key []byte) (uint64, error) {
-	_, commitTs, _, err := server.visibleVersion(shard, key, newestSnapshot)
+	_, commitTs, _, err := server.visibleVersion(shard, key, server.state.Txn[shard].Clock)
 	return commitTs, err
+}
+
+func appliedVersions(pairs []kv.KV, clocks [len(groupState{}.Txn)]uint64) []kv.KV {
+	applied := pairs[:0]
+	for _, pair := range pairs {
+		shard, _, commitTs, err := parseStorageKey(pair.Key)
+		if err == nil && commitTs > clocks[shard] {
+			continue
+		}
+		applied = append(applied, pair)
+	}
+	return applied
+}
+
+func (state *groupState) clocks() (clocks [len(groupState{}.Txn)]uint64) {
+	for shard, txnState := range state.Txn {
+		clocks[shard] = txnState.Clock
+	}
+	return clocks
 }
 
 func (server *Server) writeVersions(shard int, writes []TxnWrite) (uint64, error) {

@@ -25,6 +25,7 @@ const (
 
 var (
 	ErrCrossShard     = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
+	ErrBadCommit      = errors.New("kvraft: a commit needs a valid shard, at least one write and isolation snapshot or serializable")
 	ErrSnapshotAhead  = errors.New("kvraft: this node has not applied that snapshot yet")
 	ErrSnapshotTooOld = errors.New("kvraft: snapshot too old, its versions were vacuumed")
 	errStaleRequest   = errors.New("kvraft: a newer request from this client was already applied")
@@ -62,6 +63,10 @@ func routingKey(command Command) []byte {
 }
 
 func checkSingleShard(command Command) error {
+	validIsolation := command.Isolation == "" || command.Isolation == IsolationSnapshot || command.Isolation == IsolationSerializable
+	if command.Shard < 0 || command.Shard >= shardctrl.NumShards || len(command.Writes) == 0 || !validIsolation {
+		return ErrBadCommit
+	}
 	for _, write := range command.Writes {
 		if len(write.Key) == 0 {
 			return kv.ErrEmptyKey

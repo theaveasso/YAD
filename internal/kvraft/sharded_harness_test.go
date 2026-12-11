@@ -37,6 +37,7 @@ type shardedCluster struct {
 	controller          *shardctrl.Client
 	options             ServerOptions
 	unreliable          bool
+	keepStores          bool
 
 	mu     sync.Mutex
 	groups map[int]*shardedGroup
@@ -146,6 +147,9 @@ func (cluster *shardedCluster) start(group *shardedGroup, id int) {
 		options.InternalToken = testInternalToken
 	}
 	store := memstore.New()
+	if cluster.keepStores && group.stores[id] != nil {
+		store = group.stores[id]
+	}
 	server := NewServer(node, store, applyCh, group.persisters[id], options)
 	handler := NewHTTPHandler(server, id, group.peerHTTP)
 	group.mu.Lock()

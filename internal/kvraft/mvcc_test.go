@@ -16,7 +16,11 @@ func newStandaloneBareServer() *Server {
 }
 
 func newestStored(store kv.Store, key string) ([]byte, error) {
-	return (&Server{store: store}).newestValue(shardctrl.ShardOf([]byte(key)), []byte(key))
+	value, _, found, err := (&Server{store: store}).visibleVersion(shardctrl.ShardOf([]byte(key)), []byte(key), ^uint64(0))
+	if err == nil && !found {
+		err = kv.ErrNotFound
+	}
+	return value, err
 }
 
 func storedVersions(t *testing.T, server *Server, key string) []uint64 {

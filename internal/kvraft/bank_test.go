@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -70,6 +71,7 @@ func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Repor
 	t.Helper()
 	cluster := newShardedCluster(t, options)
 	cluster.unreliable = true
+	cluster.keepStores = true
 	first := cluster.addGroup(1)
 	second := cluster.addGroup(2)
 	cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
@@ -118,6 +120,7 @@ func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Repor
 	report := bank.Run(ctx)
 	running.Wait()
 	t.Logf("%v; %d leader kills, %d moves of shard %d, %d nemesis events", report, kills, moves, shard, len(events))
+	cluster.expectReplicasAgree(shard)
 	if kills < 2 || moves < 2 {
 		t.Errorf("only %d leader kills and %d moves happened during the workload", kills, moves)
 	}
@@ -180,5 +183,44 @@ func TestSharedWriteSkewScenario(t *testing.T) {
 	}
 	for _, step := range append(underSnapshot.Steps, underSerializable.Steps...) {
 		t.Log(step)
+	}
+}
+
+func (cluster *shardedCluster) expectReplicasAgree(shard int) {
+	cluster.t.Helper()
+	config := cluster.waitSettledWhere(func(shardctrl.Config) bool { return true })
+	cluster.mu.Lock()
+	owner := cluster.groups[config.Shards[shard]]
+	cluster.mu.Unlock()
+	describe := func(server *Server) string {
+		server.stateMu.RLock()
+		defer server.stateMu.RUnlock()
+		start, end := shardRange(shard)
+		pairs, _ := server.store.Scan(start, end)
+		clocks := server.state.clocks()
+		var text strings.Builder
+		fmt.Fprintf(&text, "clock %d:", clocks[shard])
+		for _, pair := range appliedVersions(pairs, clocks) {
+			fmt.Fprintf(&text, " %q=%q", pair.Key, pair.Value)
+		}
+		return text.String()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		servers := owner.liveServers()
+		views := map[string]bool{}
+		for _, server := range servers {
+			views[describe(server)] = true
+		}
+		if len(views) == 1 && len(servers) == replicasPerGroup {
+			return
+		}
+		if time.Now().After(deadline) {
+			for view := range views {
+				cluster.t.Logf("replica view: %.300s", view)
+			}
+			cluster.t.Fatalf("the %d live replicas of group %d still disagree on shard %d after 10 s", len(servers), owner.gid, shard)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

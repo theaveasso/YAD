@@ -223,7 +223,7 @@ func (server *Server) shardForTransfer(configNum, shard int) (ShardPayload, erro
 	if err != nil {
 		return ShardPayload{}, err
 	}
-	return ShardPayload{Pairs: pairs, LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: state.Txn[shard].clone()}, nil
+	return ShardPayload{Pairs: appliedVersions(pairs, state.clocks()), LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: state.Txn[shard].clone()}, nil
 }
 
 type batchWriter interface {

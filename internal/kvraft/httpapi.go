@@ -50,7 +50,7 @@ func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
