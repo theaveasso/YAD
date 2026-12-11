@@ -1,0 +1,112 @@
+package kvraft
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/theaveasso/YAD/internal/shardctrl"
+)
+
+func TestFollowerReadsSpreadAcrossReplicas(t *testing.T) {
+	cluster := newShardedCluster(t, ServerOptions{})
+	first := cluster.addGroup(1)
+	second := cluster.addGroup(2)
+	config := cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
+	key := keyInShard(shardsOf(config, second.gid)[0])
+
+	store := NewRemoteStore(first.addresses[:1])
+	defer store.Close()
+	if err := store.Put(key, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	store.ReadMode = ReadFollower
+	for range 30 {
+		if value, err := store.Get(key); err != nil || string(value) != "v" {
+			t.Fatalf("follower read through group 1 = %q, %v", value, err)
+		}
+	}
+	for id, server := range second.liveServers() {
+		served := server.reads.count(OperationGet, pathFollower) + server.reads.count(OperationGet, pathReadIndex)
+		if served == 0 {
+			t.Errorf("replica %d of group 2 served no reads: follower reads are not spread over the owning group", id)
+		}
+	}
+}
+
+func TestReadMetricsAndBadReadMode(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	leaderURL := cluster.leaderURL()
+	store := remoteStoreFor(cluster, cluster.leader())
+	defer store.Close()
+	if err := store.Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	waitForLease(t, cluster.servers[cluster.leader()])
+	for _, mode := range readModes {
+		store.ReadMode = mode
+		if value, err := store.Get([]byte("k")); err != nil || string(value) != "v" {
+			t.Fatalf("%s read = %q, %v", mode, value, err)
+		}
+	}
+
+	response, err := http.Get(leaderURL + "/kv/k?read=sometimes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("read=sometimes answered %d, want 400", response.StatusCode)
+	}
+
+	response, err = http.Get(leaderURL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	for _, want := range []string{
+		`yad_reads_total{group="1",operation="get",path="log"} 1`,
+		`yad_reads_total{group="1",operation="get",path="lease"} 1`,
+		`yad_read_duration_seconds_count{group="1",path="lease"} 1`,
+		`yad_raft_lease_held{group="1"} 1`,
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("/metrics lacks %s", want)
+		}
+	}
+}
+
+func TestChangesFromAFollower(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	followerID := cluster.followerID()
+	store := remoteStoreFor(cluster, followerID)
+	defer store.Close()
+	for _, value := range []string{"1", "2", "3"} {
+		if err := store.Put([]byte(tagged+"x"), []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.ReadMode = ReadFollower
+	var events []ChangeEvent
+	for position := uint64(0); position < 3; {
+		batch, err := store.Changes(taggedShard(), position, 10, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range batch.Events {
+			if event.Ts != position+1 {
+				t.Fatalf("event %d after position %d", event.Ts, position)
+			}
+			position = event.Ts
+			events = append(events, event)
+		}
+	}
+	if last := events[len(events)-1].Writes[0].Value; last != "3" {
+		t.Fatalf("last event wrote %q, want 3", last)
+	}
+	if served := cluster.servers[followerID].reads.count(OperationChanges, pathFollower); served == 0 {
+		t.Fatal("the follower served no feed reads: they went to the leader")
+	}
+}

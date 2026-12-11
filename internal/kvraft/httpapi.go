@@ -33,6 +33,10 @@ func commandFromRequest(request *http.Request, operation string, body []byte) (C
 	sequence, _ := strconv.ParseUint(request.Header.Get(SequenceHeader), 10, 64)
 	command := Command{Operation: operation, Key: []byte(request.PathValue("key")), ClientID: clientID, Sequence: sequence}
 	query := request.URL.Query()
+	command.Read = query.Get("read")
+	if !validReadMode(command.Read) {
+		return command, errBadReadMode
+	}
 	switch {
 	case operation == OperationPut:
 		command.Value = body
@@ -52,7 +56,7 @@ func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, errBadFeedRequest):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, errBadFeedRequest), errors.Is(err, errBadReadMode):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
@@ -180,6 +184,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		metrics.WriteCounterHeader(response, "yad_mvcc_versions_vacuumed_total", "Old versions this node deleted below the watermark.")
 		metrics.WriteSample(response, "yad_mvcc_versions_vacuumed_total", groupLabel, float64(server.versionsVacuumed.Load()))
 		server.writeFeedMetrics(response, groupLabel)
+		server.writeReadMetrics(response, groupLabel)
 		metrics.WriteHistogramHeader(response, "yad_request_duration_seconds", "Client request latency by operation; change-feed long-polls are not timed.")
 		for _, operation := range operationNames {
 			latencies[operation].WritePrometheus(response, "yad_request_duration_seconds", groupLabel+`,operation="`+operation+`"`)

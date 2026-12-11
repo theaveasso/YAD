@@ -53,6 +53,8 @@ type ServerOptions struct {
 	dropMovedTxnState      bool
 	skipWriteConflictCheck bool
 	dropMovedFeed          bool
+
+	followerReadsSkipReadIndex bool
 }
 
 type Server struct {
@@ -75,6 +77,11 @@ type Server struct {
 	feedMu      sync.Mutex
 	feedChanged chan struct{}
 
+	appliedIndex   int
+	appliedMu      sync.Mutex
+	appliedChanged chan struct{}
+	reads          *readStats
+
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
 
@@ -91,6 +98,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 		options:   options,
 		state:     newStandaloneState(),
 		waiters:   map[int]chan applyResult{},
+		reads:     newReadStats(),
 	}
 	if server.options.Group == 0 {
 		server.options.Group = 1
@@ -166,21 +174,18 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 			return nil, err
 		}
 	}
+	if !validReadMode(command.Read) {
+		return nil, errBadReadMode
+	}
 	if command.Operation == OperationChanges || command.Operation == OperationChangesSnapshot {
-		if !server.IsLeader() {
-			return nil, ErrNotLeader
-		}
-		return server.readFeed(ctx, command)
+		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.readFeed(ctx, command) })
 	}
 	if command.Operation == OperationHoldSnapshot {
 		command.ProposedAt = time.Now().UnixNano()
 	}
 	shard := commandShard(command)
 	if command.Operation == OperationSnapshotGet {
-		if !server.IsLeader() {
-			return nil, ErrNotLeader
-		}
-		return server.snapshotGet(command)
+		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.snapshotGet(command) })
 	}
 	if server.options.unsafeLocalReads && command.Operation == OperationGet {
 		server.stateMu.RLock()
@@ -189,6 +194,9 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	}
 	if server.IsLeader() && !server.serves(shard) {
 		return nil, ErrWrongGroup
+	}
+	if command.Operation == OperationGet {
+		return server.linearizableGet(ctx, command)
 	}
 	return server.submit(ctx, command)
 }
@@ -260,8 +268,10 @@ func (server *Server) installSnapshot(message raft.ApplyMsg) {
 		panic(err)
 	}
 	server.state = state
+	server.appliedIndex = message.SnapshotIndex
 	server.sizeAfterSnapshot = server.persister.StateSize()
 	server.signalFeed()
+	server.signalApplied()
 }
 
 func snapshotDue(stateSize, sizeAfterSnapshot, limit int) bool {
@@ -291,13 +301,17 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 		return
 	}
 	command, err := decodeCommand(message.Command)
+	server.stateMu.Lock()
+	result := applyResult{}
+	if err == nil {
+		result = server.applyCommand(command)
+	}
+	server.appliedIndex = message.Index
+	server.stateMu.Unlock()
+	server.signalApplied()
 	if err != nil {
 		return
 	}
-
-	server.stateMu.Lock()
-	result := server.applyCommand(command)
-	server.stateMu.Unlock()
 	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
 }

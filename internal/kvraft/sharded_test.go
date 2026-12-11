@@ -130,6 +130,7 @@ func runShardedWorkload(t *testing.T, cluster *shardedCluster, addresses []strin
 	}()
 	for clientNumber := range 4 {
 		store := NewRemoteStore(addresses)
+		store.ReadMode = readModes[clientNumber%len(readModes)]
 		running.Add(1)
 		go func() {
 			defer running.Done()

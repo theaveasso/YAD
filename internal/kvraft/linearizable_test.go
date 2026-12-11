@@ -31,9 +31,23 @@ func (reader replicaReader) Get(key []byte) ([]byte, error) {
 }
 
 type nemesis struct {
-	cluster *testCluster
-	crashed map[int]bool
-	log     []string
+	cluster     *testCluster
+	crashed     map[int]bool
+	log         []string
+	killLeaders bool
+}
+
+type readPolicy func(cluster *testCluster, clerk *Clerk) func(key []byte) ([]byte, error)
+
+func readThroughClerk(cluster *testCluster, clerk *Clerk) func(key []byte) ([]byte, error) {
+	return clerk.Get
+}
+
+func readAnyReplica(cluster *testCluster, clerk *Clerk) func(key []byte) ([]byte, error) {
+	return func(key []byte) ([]byte, error) {
+		servers := cluster.currentServers()
+		return servers[rand.IntN(len(servers))].Get(context.Background(), key)
+	}
 }
 
 func (chaos *nemesis) wholeNetwork() {
@@ -63,6 +77,27 @@ func (chaos *nemesis) crashRandom() {
 	chaos.log = append(chaos.log, fmt.Sprintf("crash %d", victim))
 }
 
+func (chaos *nemesis) crashLeader() {
+	if len(chaos.crashed) >= maxCrashed {
+		return
+	}
+	newestTerm, leaderID := -1, -1
+	for _, id := range chaos.cluster.peers {
+		chaos.cluster.mu.Lock()
+		node := chaos.cluster.nodes[id]
+		chaos.cluster.mu.Unlock()
+		if term, isLeader := node.State(); isLeader && !chaos.crashed[id] && term > newestTerm {
+			newestTerm, leaderID = term, id
+		}
+	}
+	if leaderID < 0 {
+		return
+	}
+	chaos.cluster.crash(leaderID)
+	chaos.crashed[leaderID] = true
+	chaos.log = append(chaos.log, fmt.Sprintf("crash leader %d", leaderID))
+}
+
 func (chaos *nemesis) restartCrashed() {
 	for id := range chaos.crashed {
 		chaos.cluster.restart(id)
@@ -81,7 +116,13 @@ func (chaos *nemesis) run(stop <-chan struct{}) {
 			return
 		case <-time.After(pause):
 		}
-		switch rand.IntN(4) {
+		actions := 4
+		if chaos.killLeaders {
+			actions = 5
+		}
+		switch rand.IntN(actions) {
+		case 4:
+			chaos.crashLeader()
 		case 0:
 			chaos.randomPartition()
 		case 1:
@@ -95,11 +136,15 @@ func (chaos *nemesis) run(stop <-chan struct{}) {
 	}
 }
 
-func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool, duration time.Duration) ([]linearizability.Operation, []string) {
+func runNemesisWorkload(t *testing.T, options ServerOptions, reads readPolicy, duration time.Duration) ([]linearizability.Operation, []string) {
+	return runNemesisWorkloadWith(t, options, reads, false, duration)
+}
+
+func runNemesisWorkloadWith(t *testing.T, options ServerOptions, reads readPolicy, killLeaders bool, duration time.Duration) ([]linearizability.Operation, []string) {
 	t.Helper()
 	cluster := newTestClusterFull(t, nemesisClusterSize, options, true)
 	recorder := linearizability.NewRecorder()
-	chaos := &nemesis{cluster: cluster, crashed: map[int]bool{}}
+	chaos := &nemesis{cluster: cluster, crashed: map[int]bool{}, killLeaders: killLeaders}
 
 	clientsCtx, stopClients := context.WithCancel(context.Background())
 	stopNemesis := make(chan struct{})
@@ -110,13 +155,7 @@ func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool
 		go func() {
 			defer clients.Done()
 			clerk := NewClerk(cluster.currentServers)
-			client := replicaReader{Clerk: clerk, read: clerk.Get}
-			if readAnyReplica {
-				client.read = func(key []byte) ([]byte, error) {
-					servers := cluster.currentServers()
-					return servers[rand.IntN(len(servers))].Get(context.Background(), key)
-				}
-			}
+			client := replicaReader{Clerk: clerk, read: reads(cluster, clerk)}
 			linearizability.RunKVWorkload(clientsCtx, clientNumber, client, linearizability.KVWorkload{Keys: nemesisKeys}, recorder)
 		}()
 	}
@@ -154,7 +193,7 @@ func saveHistory(t *testing.T, history []linearizability.Operation, events []str
 }
 
 func TestLinearizableUnderFaults(t *testing.T) {
-	history, events := runNemesisWorkload(t, ServerOptions{MaxRaftStateBytes: 1000}, false, nemesisDuration())
+	history, events := runNemesisWorkload(t, ServerOptions{MaxRaftStateBytes: 1000}, readThroughClerk, nemesisDuration())
 	if len(history) < 20 {
 		t.Fatalf("only %d operations finished: the cluster made almost no progress", len(history))
 	}
@@ -168,7 +207,7 @@ func TestLinearizableUnderFaults(t *testing.T) {
 func TestCheckerCatchesBrokenServer(t *testing.T) {
 	options := ServerOptions{MaxRaftStateBytes: 1000, unsafeLocalReads: true}
 	for attempt := 1; attempt <= 5; attempt++ {
-		history, _ := runNemesisWorkload(t, options, true, 2*time.Second)
+		history, _ := runNemesisWorkload(t, options, readAnyReplica, 2*time.Second)
 		result := linearizability.Check(linearizability.KVModel, history, 10*time.Second)
 		t.Logf("attempt %d: %d operations, result %v", attempt, len(history), result)
 		if result == linearizability.Illegal {

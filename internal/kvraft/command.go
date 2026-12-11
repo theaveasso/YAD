@@ -58,6 +58,8 @@ type Command struct {
 	ProposedAt int64
 	Release    bool
 	FeedFloors [shardctrl.NumShards]uint64
+
+	Read string
 }
 
 func encodeCommand(command Command) ([]byte, error) {

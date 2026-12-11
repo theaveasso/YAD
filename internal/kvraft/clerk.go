@@ -11,6 +11,9 @@ import (
 const clerkRetryFor = 20 * time.Second
 
 type Clerk struct {
+	// ReadMode is the read path of every Get: log, readindex, lease or follower (empty: lease).
+	ReadMode string
+
 	servers   func() []*Server
 	clientID  uint64
 	sequence  uint64
@@ -27,7 +30,7 @@ func (clerk *Clerk) Put(key, value []byte) error {
 }
 
 func (clerk *Clerk) Get(key []byte) ([]byte, error) {
-	return clerk.execute(Command{Operation: OperationGet, Key: key})
+	return clerk.execute(Command{Operation: OperationGet, Key: key, Read: clerk.ReadMode})
 }
 
 func (clerk *Clerk) Delete(key []byte) error {

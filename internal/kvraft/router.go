@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -22,6 +23,8 @@ type router struct {
 	server   *Server
 	selfID   int
 	peerHTTP map[int]string
+
+	spread atomic.Uint64
 
 	mu          sync.Mutex
 	config      shardctrl.Config
@@ -91,6 +94,18 @@ func (router *router) pickServer(gid int, servers []string, attempt int) string 
 	return servers[attempt%len(servers)]
 }
 
+func isFollowerRead(command Command) bool {
+	switch command.Operation {
+	case OperationGet, OperationSnapshotGet, OperationChanges, OperationChangesSnapshot:
+		return command.Read == ReadFollower
+	}
+	return false
+}
+
+func (router *router) anyServer(servers []string) string {
+	return servers[router.spread.Add(1)%uint64(len(servers))]
+}
+
 func (router *router) rememberLeader(gid int, address string) {
 	router.mu.Lock()
 	defer router.mu.Unlock()
@@ -121,7 +136,13 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 		forceRefresh = false
 		gid := config.Shards[shard]
 		servers := config.Groups[gid]
-		local := gid == router.server.options.Group && (router.server.IsLeader() || router.server.options.unsafeLocalReads && command.Operation == OperationGet)
+		ownGroup := gid == router.server.options.Group
+		local := ownGroup && (router.server.IsLeader() || router.server.options.unsafeLocalReads && command.Operation == OperationGet)
+		address := ""
+		if isFollowerRead(command) && len(servers) > 0 {
+			address = router.anyServer(servers)
+			local = ownGroup && (attempt == 0 || address == router.peerHTTP[router.selfID])
+		}
 		if len(servers) == 0 && !local {
 			last = answer{status: 503, text: "no group owns shard " + strconv.Itoa(shard) + " yet", outcome: "wrong_group"}
 			forceRefresh = true
@@ -140,7 +161,9 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			}
 			continue
 		}
-		address := router.pickServer(gid, servers, attempt)
+		if address == "" {
+			address = router.pickServer(gid, servers, attempt)
+		}
 		result := router.withinBudget(ctx, forward(routeCtx, address))
 		switch {
 		case result.status == 421:

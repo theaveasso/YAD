@@ -23,6 +23,9 @@ var (
 )
 
 type RemoteStore struct {
+	// ReadMode is sent as read= with every GET: log, readindex, lease or follower (empty: the server's default, lease).
+	ReadMode string
+
 	addresses  []string
 	httpClient *http.Client
 	retryFor   time.Duration
@@ -98,7 +101,20 @@ func (store *RemoteStore) nextAfter(address string) string {
 	return store.addresses[0]
 }
 
+func withReadMode(path, mode string) string {
+	if mode == "" {
+		return path
+	}
+	if strings.Contains(path, "?") {
+		return path + "&read=" + url.QueryEscape(mode)
+	}
+	return path + "?read=" + url.QueryEscape(mode)
+}
+
 func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
+	if method == http.MethodGet {
+		path = withReadMode(path, store.ReadMode)
+	}
 	sequence := store.sequence.Add(1)
 	deadline := time.Now().Add(store.retryFor)
 	var lastErr error
@@ -128,6 +144,9 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 		case http.StatusNotFound:
 			return nil, kv.ErrNotFound
 		case http.StatusBadRequest:
+			if strings.Contains(string(responseBody), errBadReadMode.Error()) {
+				return nil, errBadReadMode
+			}
 			if strings.Contains(string(responseBody), errBadFeedRequest.Error()) {
 				return nil, errBadFeedRequest
 			}
