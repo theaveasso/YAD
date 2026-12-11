@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/backup"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/objectstore"
 )
@@ -95,7 +96,12 @@ func waitForSnapshotObject(t *testing.T, client *objectstore.Client) []string {
 	t.Helper()
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		keys, err := client.List(context.Background(), "groups/1/snapshots/")
+		current, _, err := backup.ReadCurrent(context.Background(), client)
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		keys, err := client.List(context.Background(), current.Prefix()+"groups/1/snapshots/")
 		if err == nil && len(keys) > 0 {
 			return keys
 		}

@@ -4,7 +4,7 @@ else
 BASH ?= bash
 endif
 
-.PHONY: up down add-group chaos-start chaos-stop chaos-kill-leader
+.PHONY: up down add-group chaos-start chaos-stop chaos-kill-leader backup restore list-backups
 
 up:
 	$(BASH) scripts/up.sh
@@ -23,3 +23,12 @@ chaos-stop:
 
 chaos-kill-leader:
 	$(BASH) scripts/chaos.sh kill-leader
+
+backup:
+	$(BASH) scripts/backup.sh
+
+list-backups:
+	$(BASH) scripts/restore.sh list
+
+restore:
+	$(BASH) scripts/restore.sh $(BACKUP)
