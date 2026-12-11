@@ -1,0 +1,157 @@
+package kvraft
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/theaveasso/YAD/internal/shardctrl"
+	"github.com/theaveasso/YAD/internal/txnworkload"
+)
+
+type bankSession struct{ *RemoteStore }
+
+func (session bankSession) Begin(key []byte) (txnworkload.Txn, error) {
+	txn, err := session.RemoteStore.Begin(key, IsolationSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	return bankTxn{txn}, nil
+}
+
+type bankTxn struct{ *RemoteTxn }
+
+func (txn bankTxn) Finish() (bool, string, error) {
+	outcome, err := txn.Commit()
+	return outcome.Committed, outcome.Reason, err
+}
+
+func newBank(addresses []string) txnworkload.Bank {
+	return txnworkload.Bank{
+		Tag: "bank", Accounts: 8, StartBalance: 100, MaxTransfer: 20,
+		Transferrers: 4, Incrementers: 3, Auditors: 2, Pause: 2 * time.Millisecond,
+		NewSession: func() txnworkload.Session {
+			store := NewRemoteStore(addresses)
+			store.retryFor = 2 * time.Second
+			return bankSession{store}
+		},
+	}
+}
+
+func (cluster *shardedCluster) killLeadersOf(ctx context.Context, shard int, kills *int) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(700 * time.Millisecond):
+		}
+		config, _ := cluster.settledAt()
+		cluster.mu.Lock()
+		group := cluster.groups[config.Shards[shard]]
+		cluster.mu.Unlock()
+		if group == nil {
+			continue
+		}
+		if leader := group.leader(); leader >= 0 && !group.isCrashed(leader) {
+			cluster.crash(group, leader)
+			*kills++
+			select {
+			case <-ctx.Done():
+			case <-time.After(300 * time.Millisecond):
+			}
+			cluster.restart(group, leader)
+		}
+	}
+}
+
+func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Report, txnworkload.Bank) {
+	t.Helper()
+	cluster := newShardedCluster(t, options)
+	cluster.unreliable = true
+	first := cluster.addGroup(1)
+	second := cluster.addGroup(2)
+	cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
+	addresses := append(append([]string{}, first.addresses...), second.addresses...)
+	bank := newBank(addresses)
+	setup := bank.NewSession()
+	if err := bank.Setup(setup); err != nil {
+		t.Fatal(err)
+	}
+	setup.Close()
+
+	duration := 2 * nemesisDuration()
+	ctx, cancel := context.WithTimeout(context.Background(), duration)
+	defer cancel()
+	shard := shardctrl.ShardOf([]byte("{bank}"))
+	var events []string
+	kills, moves := 0, 0
+	var running sync.WaitGroup
+	running.Add(3)
+	go func() {
+		defer running.Done()
+		cluster.nemesis(ctx, &events)
+	}()
+	go func() {
+		defer running.Done()
+		cluster.killLeadersOf(ctx, shard, &kills)
+	}()
+	go func() {
+		defer running.Done()
+		for range 2 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(duration / 3):
+			}
+			config, _ := cluster.settledAt()
+			target := 1
+			if config.Shards[shard] == 1 {
+				target = 2
+			}
+			if cluster.controller.Move(ctx, shard, target) == nil {
+				moves++
+			}
+		}
+	}()
+	report := bank.Run(ctx)
+	running.Wait()
+	t.Logf("%v; %d leader kills, %d moves of shard %d, %d nemesis events", report, kills, moves, shard, len(events))
+	if kills < 2 || moves < 2 {
+		t.Errorf("only %d leader kills and %d moves happened during the workload", kills, moves)
+	}
+	return report, bank
+}
+
+func TestBankTransfersKeepTheTotalUnderFaults(t *testing.T) {
+	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000})
+	if err := report.Check(bank); err != nil {
+		t.Fatal(err)
+	}
+	if report.Commits < 30 || report.Audits < 10 {
+		t.Fatalf("only %d commits and %d audits finished", report.Commits, report.Audits)
+	}
+}
+
+func TestBankCatchesLostUpdatesWithoutConflictCheck(t *testing.T) {
+	cluster := newHTTPClusterWith(t, ServerOptions{skipWriteConflictCheck: true})
+	var addresses []string
+	for _, url := range cluster.urls {
+		addresses = append(addresses, strings.TrimPrefix(url, "http://"))
+	}
+	bank := newBank(addresses)
+	setup := bank.NewSession()
+	if err := bank.Setup(setup); err != nil {
+		t.Fatal(err)
+	}
+	setup.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	report := bank.Run(ctx)
+	err := report.Check(bank)
+	if err == nil {
+		t.Fatalf("with first-committer-wins switched off the bank workload found nothing wrong: %v", report)
+	}
+	t.Logf("caught, as it should be: %v", err)
+}
