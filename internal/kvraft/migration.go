@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -25,6 +26,7 @@ type ShardTransport interface {
 const (
 	migrationInterval = 100 * time.Millisecond
 	migrationTimeout  = 2 * time.Second
+	reproposeAfter    = time.Second
 )
 
 type migrationView struct {
@@ -46,6 +48,7 @@ func (server *Server) migrationView() migrationView {
 }
 
 func (server *Server) runMigration(stop <-chan struct{}) {
+	proposedAt := map[string]time.Time{}
 	ticker := time.NewTicker(migrationInterval)
 	defer ticker.Stop()
 	for {
@@ -58,17 +61,22 @@ func (server *Server) runMigration(stop <-chan struct{}) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), migrationTimeout)
-		server.migrateOnce(ctx)
+		server.migrateOnce(ctx, proposedAt)
 		cancel()
 	}
 }
 
-func (server *Server) migrateOnce(ctx context.Context) {
+func (server *Server) migrateOnce(ctx context.Context, proposedAt map[string]time.Time) {
+	for key, at := range proposedAt {
+		if time.Since(at) >= reproposeAfter {
+			delete(proposedAt, key)
+		}
+	}
 	view := server.migrationView()
 	if view.settled {
 		server.joinIfNew(ctx, view)
 		if next, err := server.options.Controller.Query(ctx, view.current.Num+1); err == nil {
-			server.proposeInternal(Command{Operation: OperationReconfigure, Config: next})
+			server.proposeOnce(proposedAt, Command{Operation: OperationReconfigure, Config: next, ConfigNum: next.Num})
 		}
 		return
 	}
@@ -76,13 +84,19 @@ func (server *Server) migrateOnce(ctx context.Context) {
 		previousOwner := view.previous.Groups[view.previous.Shards[shard]]
 		switch status {
 		case shardPulling:
+			if recentlyProposed(proposedAt, OperationInstallShard, view.current.Num, shard) {
+				continue
+			}
 			pairs, lastSequence, err := server.options.ShardTransport.FetchShard(ctx, previousOwner, view.current.Num, shard)
 			if err == nil {
-				server.proposeInternal(Command{Operation: OperationInstallShard, ConfigNum: view.current.Num, Shard: shard, Pairs: pairs, LastSequence: lastSequence})
+				server.proposeOnce(proposedAt, Command{Operation: OperationInstallShard, ConfigNum: view.current.Num, Shard: shard, Pairs: pairs, LastSequence: lastSequence})
 			}
 		case shardConfirming:
+			if recentlyProposed(proposedAt, OperationShardConfirmed, view.current.Num, shard) {
+				continue
+			}
 			if err := server.options.ShardTransport.DeleteShard(ctx, previousOwner, view.current.Num, shard); err == nil {
-				server.proposeInternal(Command{Operation: OperationShardConfirmed, ConfigNum: view.current.Num, Shard: shard})
+				server.proposeOnce(proposedAt, Command{Operation: OperationShardConfirmed, ConfigNum: view.current.Num, Shard: shard})
 			}
 		}
 	}
@@ -104,10 +118,23 @@ func (server *Server) joinIfNew(ctx context.Context, view migrationView) {
 	}
 }
 
-func (server *Server) proposeInternal(command Command) {
+func proposalKey(operation string, configNum, shard int) string {
+	return fmt.Sprintf("%s/%d/%d", operation, configNum, shard)
+}
+
+func recentlyProposed(proposedAt map[string]time.Time, operation string, configNum, shard int) bool {
+	return time.Since(proposedAt[proposalKey(operation, configNum, shard)]) < reproposeAfter
+}
+
+func (server *Server) proposeOnce(proposedAt map[string]time.Time, command Command) {
+	if recentlyProposed(proposedAt, command.Operation, command.ConfigNum, command.Shard) {
+		return
+	}
 	encoded, err := encodeCommand(command)
 	if err != nil {
 		panic(err)
 	}
-	server.node.Propose(encoded)
+	if _, _, isLeader := server.node.Propose(encoded); isLeader {
+		proposedAt[proposalKey(command.Operation, command.ConfigNum, command.Shard)] = time.Now()
+	}
 }
