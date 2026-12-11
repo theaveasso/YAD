@@ -12,6 +12,7 @@ Kubernetes deployment built from code. Standard library only.
 | M3 | Durable Raft state, snapshots, exactly-once retries, a linearizability checker under partitions and crashes; pre-vote |
 | M4 | kind + OpenTofu + Floci, a StatefulSet, Prometheus/Grafana, followers forward to the leader |
 | M5 | Snapshots uploaded to S3 (hand-written SigV4 client); a node whose disk is wiped restores from S3 and catches up |
+| M6 | Chaos Mesh kills, partitions and slows pods while a recording client checks every answer for linearizability |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -71,6 +72,38 @@ go test -tags e2e -count=1 -v ./deploy/e2e
 ```
 
 `make down` deletes the cluster and Floci's data.
+
+### Chaos
+
+`make up` also installs [Chaos Mesh](https://chaos-mesh.org/) (chart 2.8.9, no
+dashboard). The experiments are YAML in [`deploy/chaos/`](deploy/chaos/) and
+only touch YAD pods:
+
+| Experiment | What it does |
+|---|---|
+| `pod-kill.yaml` | Every 25 s, kill one random YAD pod (no grace period) |
+| `network-partition.yaml` | Every 30 s, cut one random pod off from the other two for 8 s |
+| `network-delay.yaml` | Every 40 s, add 20 ms ± 10 ms to one pod's traffic for 10 s |
+
+```sh
+make chaos-start        # apply the schedules
+make chaos-kill-leader  # find the leader and have Chaos Mesh kill it
+make chaos-stop         # remove every experiment
+```
+
+![Chaos Mesh kills the leader three times: one leader per term, terms only go up, requests keep flowing](docs/images/chaos-leader-kills.gif)
+
+`TestE2ELinearizableUnderChaos` runs 6 clients against `localhost:8080` for 60 s
+with the schedules on and the leader killed every 20 s, records every call with
+its start and end time, and runs the linearizability checker on the history. A
+write that timed out counts as "may have happened, at any time after it
+started", not as a failure. The same test asks Prometheus about that minute:
+one leader per term, terms never go down, successful requests at every step.
+
+Request metrics count each client request once, on the pod the client called
+(a forwarded request is not counted again by the leader); outcomes are `ok`,
+`not_found`, `bad_request`, `not_leader`, `timeout`, `forward_failed`,
+`cancelled` and `error`.
 
 ### Snapshots in S3
 

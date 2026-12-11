@@ -15,7 +15,7 @@ import (
 
 const (
 	kubeContext   = "kind-yad"
-	clientAddress = "localhost:8080"
+	clientAddress = "127.0.0.1:8080"
 	podCount      = 3
 )
 
