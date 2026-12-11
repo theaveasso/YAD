@@ -118,6 +118,7 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	t.Cleanup(func() { stopChaos() })
 	waitForRollout(t)
 	_, startTerm := waitForOneLeader(t, 1)
+	waitForPrometheusToScrapeYAD(t)
 	uidsBefore := map[string]string{}
 	for index := range podCount {
 		podName := fmt.Sprintf("yad-%d", index)

@@ -71,6 +71,23 @@ func sortedTimes(samples samplesByTime) []int64 {
 	return times
 }
 
+func waitForPrometheusToScrapeYAD(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		now := time.Now()
+		if samples := queryRange(t, "yad_raft_term", now.Add(-dashboardStep), now); len(samples) > 0 {
+			for _, pods := range samples {
+				if len(pods) >= podCount {
+					return
+				}
+			}
+		}
+		time.Sleep(dashboardStep)
+	}
+	t.Fatal("Prometheus did not scrape all YAD pods within 3 minutes")
+}
+
 func checkDashboard(t *testing.T, start, end time.Time) {
 	t.Helper()
 	time.Sleep(2 * dashboardStep)
@@ -79,6 +96,14 @@ func checkDashboard(t *testing.T, start, end time.Time) {
 	podTerms := queryRange(t, "max by (pod) (yad_raft_term)", start, end)
 	newestLeaders := queryRange(t, newestTermLeaders, start, end)
 	okRate := queryRange(t, `sum(rate(yad_requests_total{outcome="ok"}[30s]))`, start.Add(30*time.Second), end)
+
+	expectedSteps := int(end.Sub(start) / dashboardStep)
+	if len(leaders) < expectedSteps || len(terms) < expectedSteps {
+		t.Errorf("Prometheus has YAD data for only %d of %d steps", min(len(leaders), len(terms)), expectedSteps)
+	}
+	if expectedRateSteps := expectedSteps - int(30*time.Second/dashboardStep); len(okRate) < expectedRateSteps {
+		t.Errorf("Prometheus has a request rate for only %d of %d steps", len(okRate), expectedRateSteps)
+	}
 
 	steps, stepsWithOneLeader, stepsWithSeveral, longestSeveral, currentSeveral := 0, 0, 0, 0, 0
 	for _, timestamp := range sortedTimes(newestLeaders) {
@@ -111,6 +136,9 @@ func checkDashboard(t *testing.T, start, end time.Time) {
 			currentSeveral = 0
 		}
 	}
+	if stepsWithOneLeader*10 < steps*6 {
+		t.Errorf("exactly one leader in the newest term at only %d of %d steps", stepsWithOneLeader, steps)
+	}
 	if longestSeveral > 1 {
 		t.Errorf("the dashboard showed more than one leader for %d steps in a row", longestSeveral)
 	}
@@ -132,9 +160,6 @@ func checkDashboard(t *testing.T, start, end time.Time) {
 		if rate <= 0 {
 			t.Errorf("%s: no successful requests in the last 30 s", time.Unix(timestamp, 0).Format("15:04:05"))
 		}
-	}
-	if len(okRate) == 0 {
-		t.Error("Prometheus has no request rate for the chaos window")
 	}
 	t.Logf("dashboard over %d steps of %v: exactly one leader in the newest term %d (%s), several processes flagged leader (different terms) %d, lowest ok-request rate %.1f/s",
 		steps, dashboardStep, stepsWithOneLeader, percent(stepsWithOneLeader, steps), stepsWithSeveral, lowestRate)
