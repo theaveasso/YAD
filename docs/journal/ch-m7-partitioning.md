@@ -15,6 +15,7 @@
 | 3 (fresh `make up`) | 2 → 3 | 2 → 3 | 4 | 4, 5, 10, 11 | 36 s | 37 s | 3202 | 1 | ok | 41 / 41 |
 | 4 (same cluster, whole suite) | 3 → 4 | 3 → 4 | 3 | 3, 9, 11 | 27 s | 34 s | 3758 | 0 | ok | 36 / 36 |
 | 5 (fresh `make up`, final code, whole suite) | 2 → 3 | 2 → 3 | 4 | 4, 5, 10, 11 | 37 s | 39 s | 3717 | 0 | ok | 37 / 37 |
+| 6 (after the review fixes, whole suite) | 3 → 4 | 3 → 4 | 3 | 3, 9, 11 | 25 s | 27 s | 3412 | 0 | ok | 33 / 33 |
 
 Most of "add → settled" is OpenTofu and Helm (refresh, roll out 3 new pods, wait until they're ready). Once the new pods are up, the shards themselves move in about a second: in the 9-process test without Kubernetes, start of group 2 → 6 shards moved and served took **1.0 s**. Every acknowledged marker write (120 per run) was read back.
 
