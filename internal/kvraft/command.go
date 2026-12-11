@@ -17,6 +17,11 @@ const (
 	OperationInstallShard   = "install-shard"
 	OperationDeleteShard    = "delete-shard"
 	OperationShardConfirmed = "shard-confirmed"
+
+	OperationBegin            = "begin"
+	OperationSnapshotGet      = "snapshot-get"
+	OperationCommit           = "commit"
+	OperationAdvanceWatermark = "advance-watermark"
 )
 
 type Command struct {
@@ -33,6 +38,12 @@ type Command struct {
 	Pairs        []kv.KV
 	LastSequence map[uint64]uint64
 	TxnState     shardTxnState
+
+	Snapshot   uint64
+	Isolation  Isolation
+	Reads      [][]byte
+	Writes     []TxnWrite
+	Watermarks [shardctrl.NumShards]uint64
 }
 
 func encodeCommand(command Command) ([]byte, error) {

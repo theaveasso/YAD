@@ -198,6 +198,12 @@ func (server *Server) applyCommand(command Command) applyResult {
 		return applyResult{requestID: command.RequestID, err: server.applyDeleteShard(command)}
 	case OperationShardConfirmed:
 		server.applyShardConfirmed(command)
+	case OperationBegin:
+		return server.applyBegin(command)
+	case OperationCommit:
+		return server.applyCommit(command)
+	case OperationAdvanceWatermark:
+		server.applyAdvanceWatermark(command)
 	}
 	return applyResult{requestID: command.RequestID}
 }

@@ -43,9 +43,10 @@ type ServerOptions struct {
 	// InternalToken must accompany shard transfers between groups; empty refuses them all.
 	InternalToken string
 
-	unsafeLocalReads    bool
-	dropMovedDuplicates bool
-	dropMovedTxnState   bool
+	unsafeLocalReads       bool
+	dropMovedDuplicates    bool
+	dropMovedTxnState      bool
+	skipWriteConflictCheck bool
 }
 
 type Server struct {
@@ -59,6 +60,8 @@ type Server struct {
 	stateMu         sync.RWMutex
 	state           groupState
 	shardsInstalled atomic.Int64
+
+	versionsVacuumed atomic.Int64
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
@@ -127,7 +130,18 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationPut && len(command.Key) == 0 {
 		return nil, kv.ErrEmptyKey
 	}
+	if command.Operation == OperationCommit {
+		if err := checkSingleShard(command); err != nil {
+			return nil, err
+		}
+	}
 	shard := shardctrl.ShardOf(command.Key)
+	if command.Operation == OperationSnapshotGet {
+		if !server.IsLeader() {
+			return nil, ErrNotLeader
+		}
+		return server.snapshotGet(command)
+	}
 	if server.options.unsafeLocalReads && command.Operation == OperationGet {
 		server.stateMu.RLock()
 		defer server.stateMu.RUnlock()
