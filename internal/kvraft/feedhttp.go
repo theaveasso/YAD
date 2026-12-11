@@ -1,6 +1,7 @@
 package kvraft
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/url"
 	"strconv"
@@ -43,7 +44,7 @@ func feedCommand(command Command, shardText string, query url.Values) (Command, 
 	command.Limit = int(min(limit, maxChangesPerRead))
 	var afterErr, atErr, waitErr error
 	if command.Operation == OperationChangesSnapshot {
-		command.Key = []byte(query.Get("after"))
+		command.Key, afterErr = base64.RawURLEncoding.DecodeString(query.Get("after"))
 		command.Snapshot, atErr = uintParameter(query, "at", latestPosition)
 	} else {
 		command.After, afterErr = uintParameter(query, "after", 0)

@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os/exec"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +32,7 @@ const (
 )
 
 type cdcView struct {
-	delay time.Duration
+	delay atomic.Int64
 
 	mu       sync.Mutex
 	values   map[string]string
@@ -51,7 +53,7 @@ func (view *cdcView) Reset(shard int, at uint64, pairs []kvraft.SnapshotPair) er
 }
 
 func (view *cdcView) Apply(event kvraft.ChangeEvent) error {
-	time.Sleep(view.delay)
+	time.Sleep(time.Duration(view.delay.Load()))
 	view.mu.Lock()
 	defer view.mu.Unlock()
 	if event.Ts != view.position+1 {
@@ -201,7 +203,8 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 
 	store := kvraft.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
-	live, slow := &cdcView{}, &cdcView{delay: cdcSlowDelay}
+	live, slow := &cdcView{}, &cdcView{}
+	slow.delay.Store(int64(cdcSlowDelay))
 	consumers, stopConsumers := context.WithCancel(context.Background())
 	defer stopConsumers()
 	failures := make(chan error, 2)
@@ -243,9 +246,14 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 	time.Sleep(time.Until(started.Add(cdcMoveAfter)))
 	moveShard(t, shard, target)
 	_, slowAtMove := slow.state()
+	clockAtMove := uint64(0)
+	if batch, err := store.Changes(shard, math.MaxUint64, 1, 0, ""); err == nil {
+		clockAtMove = batch.Clock
+	}
 	time.Sleep(time.Until(started.Add(cdcBackAfter)))
 	moveShard(t, shard, owner)
 	writing.Wait()
+	slow.delay.Store(0)
 	waitForShardOwner(t, shard, owner)
 	waitForRollout(t)
 	_, termAfter := waitForGroupLeader(t, owner, termBefore+1)
@@ -267,8 +275,8 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 	for _, count := range writeCounts {
 		writes += count
 	}
-	t.Logf("shard %d on group %d: %d acknowledged writes; leader %s deleted at +%v (term %d -> %d, live consumer at %d); moved to group %d at +%v (slow consumer at %d) and back at +%v; consumers caught up at %d and %d, %d and %d events applied",
-		shard, owner, writes, leaderPod, cdcKillAfter, termBefore, termAfter, liveAtKill, target, cdcMoveAfter, slowAtMove, cdcBackAfter, livePosition, slowPosition, live.events, slow.events)
+	t.Logf("shard %d on group %d: %d acknowledged writes; leader %s deleted at +%v (term %d -> %d, live consumer at %d); moved to group %d at +%v (slow consumer at %d, shard clock about %d) and back at +%v; consumers caught up at %d and %d, %d and %d events applied",
+		shard, owner, writes, leaderPod, cdcKillAfter, termBefore, termAfter, liveAtKill, target, cdcMoveAfter, slowAtMove, clockAtMove, cdcBackAfter, livePosition, slowPosition, live.events, slow.events)
 	if live.events == 0 {
 		t.Fatal("the live consumer applied no events")
 	}

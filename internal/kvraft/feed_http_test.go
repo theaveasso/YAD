@@ -290,3 +290,38 @@ func TestCDCMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestBinaryKeysAndValuesSurviveTheFeedAndASnapshot(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, 0, 1, 2)
+	defer store.Close()
+	binaryKeys := []string{tagged + "\xff\x00a", tagged + "\xfe", tagged + "plain"}
+	for index, key := range binaryKeys {
+		if err := store.Put([]byte(key), []byte{0xc3, byte(index), 0x28}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := store.Changes(taggedShard(), 0, 10, 0, "")
+	if err != nil || len(batch.Events) != 3 {
+		t.Fatalf("feed = %+v, %v", batch, err)
+	}
+	for index, event := range batch.Events {
+		if write := event.Writes[0]; write.Key != binaryKeys[index] || write.Value != string([]byte{0xc3, byte(index), 0x28}) {
+			t.Fatalf("event %d = %q = %q, want %q", index, write.Key, write.Value, binaryKeys[index])
+		}
+	}
+	store.snapshotPageSize = 1
+	at, pairs, err := store.SnapshotShard(taggedShard())
+	if err != nil || at != 3 || len(pairs) != 3 {
+		t.Fatalf("snapshot at %d = %+v, %v; want all 3 keys at 3", at, pairs, err)
+	}
+	found := map[string]string{}
+	for _, pair := range pairs {
+		found[pair.Key] = pair.Value
+	}
+	for index, key := range binaryKeys {
+		if found[key] != string([]byte{0xc3, byte(index), 0x28}) {
+			t.Fatalf("snapshot lost or mangled %q: %q", key, found)
+		}
+	}
+}

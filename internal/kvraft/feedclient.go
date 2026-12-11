@@ -39,6 +39,14 @@ func (store *RemoteStore) Changes(shard int, after uint64, limit int, wait time.
 	if err == nil {
 		err = json.Unmarshal(body, &batch)
 	}
+	for _, event := range batch.Events {
+		for index, write := range event.Writes {
+			if err == nil && write.Base64 {
+				event.Writes[index].Key, event.Writes[index].Value, err = fromBase64(write.Key, write.Value)
+				event.Writes[index].Base64 = false
+			}
+		}
+	}
 	return batch, err
 }
 
@@ -46,7 +54,11 @@ func (store *RemoteStore) Changes(shard int, after uint64, limit int, wait time.
 func (store *RemoteStore) SnapshotShard(shard int) (uint64, []SnapshotPair, error) {
 	var pairs []SnapshotPair
 	query := url.Values{}
-	query.Set("limit", strconv.Itoa(snapshotPageSize))
+	pageSize := store.snapshotPageSize
+	if pageSize == 0 {
+		pageSize = snapshotPageSize
+	}
+	query.Set("limit", strconv.Itoa(pageSize))
 	for {
 		var page SnapshotPage
 		body, err := store.do(http.MethodGet, "/changes/"+strconv.Itoa(shard)+"/snapshot?"+query.Encode(), nil)
@@ -56,7 +68,15 @@ func (store *RemoteStore) SnapshotShard(shard int) (uint64, []SnapshotPair, erro
 		if err != nil {
 			return 0, nil, err
 		}
-		pairs = append(pairs, page.Pairs...)
+		for _, pair := range page.Pairs {
+			if pair.Base64 {
+				if pair.Key, pair.Value, err = fromBase64(pair.Key, pair.Value); err != nil {
+					return 0, nil, err
+				}
+				pair.Base64 = false
+			}
+			pairs = append(pairs, pair)
+		}
 		if !page.More {
 			return page.At, pairs, nil
 		}

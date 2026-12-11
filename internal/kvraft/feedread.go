@@ -3,9 +3,11 @@ package kvraft
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,10 +22,12 @@ var (
 )
 
 // ChangeWrite is one key a change event wrote; Delete means the key was deleted.
+// Base64 means Key and Value are base64 on the wire, because one of them is not UTF-8 text.
 type ChangeWrite struct {
 	Key    string `json:"key"`
 	Value  string `json:"value,omitempty"`
 	Delete bool   `json:"delete,omitempty"`
+	Base64 bool   `json:"base64,omitempty"`
 }
 
 // ChangeEvent is one committed write of a shard: a plain put or delete, or a whole transaction. Ts is its position.
@@ -42,13 +46,14 @@ type ChangeBatch struct {
 	Floor  uint64        `json:"floor"`
 }
 
-// SnapshotPair is one live key of a shard snapshot.
+// SnapshotPair is one live key of a shard snapshot; Base64 as in ChangeWrite.
 type SnapshotPair struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Base64 bool   `json:"base64,omitempty"`
 }
 
-// SnapshotPage is part of a shard's keys as they were at position At; More means ask again with after=Next.
+// SnapshotPage is part of a shard's keys as they were at position At; More means ask again with after=Next (an opaque cursor).
 type SnapshotPage struct {
 	Shard int            `json:"shard"`
 	At    uint64         `json:"at"`
@@ -60,9 +65,26 @@ type SnapshotPage struct {
 func (stored storedEvent) change(shard int, timestamp uint64) ChangeEvent {
 	event := ChangeEvent{Shard: shard, Ts: timestamp, Txn: stored.Txn, Writes: make([]ChangeWrite, 0, len(stored.Writes))}
 	for _, write := range stored.Writes {
-		event.Writes = append(event.Writes, ChangeWrite{Key: string(write.Key), Value: string(write.Value), Delete: write.Delete})
+		key, value, encoded := textOrBase64(write.Key, write.Value)
+		event.Writes = append(event.Writes, ChangeWrite{Key: key, Value: value, Delete: write.Delete, Base64: encoded})
 	}
 	return event
+}
+
+func textOrBase64(key, value []byte) (string, string, bool) {
+	if utf8.Valid(key) && utf8.Valid(value) {
+		return string(key), string(value), false
+	}
+	return base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(value), true
+}
+
+func fromBase64(key, value string) (string, string, error) {
+	decodedKey, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		return "", "", err
+	}
+	decodedValue, err := base64.StdEncoding.DecodeString(value)
+	return string(decodedKey), string(decodedValue), err
 }
 
 func (server *Server) feedSignal() <-chan struct{} {
@@ -185,9 +207,10 @@ func (server *Server) changesSnapshot(shard int, at uint64, after []byte, limit 
 			if tombstone {
 				continue
 			}
-			page.Pairs = append(page.Pairs, SnapshotPair{Key: string(userKey), Value: string(value)})
+			key, text, encoded := textOrBase64(userKey, value)
+			page.Pairs = append(page.Pairs, SnapshotPair{Key: key, Value: text, Base64: encoded})
 			if len(page.Pairs) == limit {
-				page.Next, page.More = string(userKey), true
+				page.Next, page.More = base64.RawURLEncoding.EncodeToString(userKey), true
 				return page, nil
 			}
 		}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,21 +20,32 @@ const feedTag = "{cdc}"
 
 type slowView struct {
 	*mapView
-	delay time.Duration
+	delay *atomic.Int64
 }
 
 func (view slowView) Apply(event ChangeEvent) error {
-	time.Sleep(view.delay)
+	time.Sleep(time.Duration(view.delay.Load()))
 	return view.mapView.Apply(event)
 }
 
 type feedReport struct {
 	writes, kills, moves, resets int
-	problems                     []string
+	slowBehindAtMoves            []uint64
+
+	mu       sync.Mutex
+	problems []string
 }
 
 func (report *feedReport) problem(format string, arguments ...any) {
+	report.mu.Lock()
+	defer report.mu.Unlock()
 	report.problems = append(report.problems, fmt.Sprintf(format, arguments...))
+}
+
+func (report *feedReport) problemCount() int {
+	report.mu.Lock()
+	defer report.mu.Unlock()
+	return len(report.problems)
 }
 
 func writeFeedWorkload(ctx context.Context, store *RemoteStore, writer int, written *sync.Map) int {
@@ -66,16 +79,14 @@ func writeFeedWorkload(ctx context.Context, store *RemoteStore, writer int, writ
 	return writes
 }
 
-func follow(ctx context.Context, store *RemoteStore, shards []int, handler FeedHandler, report *feedReport, reportMu *sync.Mutex) *sync.WaitGroup {
+func follow(ctx context.Context, store *RemoteStore, shards []int, handler FeedHandler, report *feedReport) *sync.WaitGroup {
 	var running sync.WaitGroup
 	for _, shard := range shards {
 		running.Add(1)
 		go func() {
 			defer running.Done()
 			if err := store.FollowShard(ctx, shard, 0, false, "", handler); err != nil && ctx.Err() == nil {
-				reportMu.Lock()
 				report.problem("consumer of shard %d stopped: %v", shard, err)
-				reportMu.Unlock()
 			}
 		}()
 	}
@@ -155,14 +166,15 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	}
 	shard := shardctrl.ShardOf([]byte(feedTag))
 	report := &feedReport{}
-	var reportMu sync.Mutex
 
 	consumers, stopConsumers := context.WithCancel(context.Background())
 	defer stopConsumers()
 	live, slow := newMapView(), newMapView()
 	liveStore, slowStore := newStore(), newStore()
-	liveRunning := follow(consumers, liveStore, allShards(), live, report, &reportMu)
-	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, 40 * time.Millisecond}, report, &reportMu)
+	slowDelay := &atomic.Int64{}
+	slowDelay.Store(int64(40 * time.Millisecond))
+	liveRunning := follow(consumers, liveStore, allShards(), live, report)
+	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, slowDelay}, report)
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
@@ -194,6 +206,9 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 			}
 			if cluster.controller.Move(ctx, shard, target) == nil {
 				report.moves++
+				if batch, err := liveStore.Changes(shard, math.MaxUint64, 1, 0, ""); err == nil {
+					report.slowBehindAtMoves = append(report.slowBehindAtMoves, batch.Clock-min(batch.Clock, slow.position(shard)))
+				}
 			}
 		}
 	}()
@@ -212,13 +227,12 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 		report.writes += count
 	}
 	cluster.waitSettledWhere(func(shardctrl.Config) bool { return true })
+	slowDelay.Store(0)
 
 	checker := newStore()
 	defer checker.Close()
 	waitLimit := func() time.Duration {
-		reportMu.Lock()
-		defer reportMu.Unlock()
-		if len(report.problems) > 0 {
+		if report.problemCount() > 0 {
 			return time.Second
 		}
 		return 20 * time.Second
@@ -243,7 +257,7 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 
 	late := newMapView()
 	lateCtx, stopLate := context.WithCancel(context.Background())
-	lateRunning := follow(lateCtx, newStore(), allShards(), late, report, &reportMu)
+	lateRunning := follow(lateCtx, newStore(), allShards(), late, report)
 	if err := caughtUp(checker, late, allShards(), waitLimit()); err != nil {
 		report.problem("late consumer from position 0: %v", err)
 	}
@@ -258,11 +272,8 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 		report.problem("slow consumer of shard %d at %d differs from the late consumer at %d", shard, slowPosition, late.position(shard))
 	}
 	report.resets = live.resets + slow.resets + late.resets
-	t.Logf("%d acknowledged writes, %d events in the {cdc} shard, %d leader kills, %d moves of shard %d, %d nemesis events, %d resyncs, %d problems",
-		report.writes, late.position(shard), report.kills, report.moves, shard, len(events), report.resets, len(report.problems))
-	if report.kills < 2 || report.moves < 2 {
-		t.Errorf("only %d leader kills and %d moves happened during the workload", report.kills, report.moves)
-	}
+	t.Logf("%d acknowledged writes, %d events in the {cdc} shard, %d leader kills, %d moves of shard %d (slow consumer behind by %v events at the moves), %d nemesis events, %d resyncs, %d problems",
+		report.writes, late.position(shard), report.kills, report.moves, shard, report.slowBehindAtMoves, len(events), report.resets, report.problemCount())
 	return report
 }
 
@@ -275,6 +286,9 @@ func TestChangeFeedUnderFaults(t *testing.T) {
 	for _, problem := range report.problems {
 		t.Error(problem)
 	}
+	if report.kills < 2 || report.moves < 2 {
+		t.Errorf("only %d leader kills and %d moves happened during the workload", report.kills, report.moves)
+	}
 	if report.resets != 0 {
 		t.Errorf("%d resyncs: nothing was trimmed, so no consumer should have needed one", report.resets)
 	}
@@ -284,6 +298,9 @@ func TestChangeFeedCatchesALostMove(t *testing.T) {
 	options := feedFaultOptions()
 	options.dropMovedFeed = true
 	report := runFeedUnderFaults(t, options, nemesisDuration())
+	if report.moves == 0 {
+		t.Fatal("the shard never moved, so nothing could be dropped")
+	}
 	if len(report.problems) == 0 {
 		t.Fatal("with the feed dropped on every shard move, no consumer noticed anything")
 	}

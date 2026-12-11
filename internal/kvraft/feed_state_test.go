@@ -3,6 +3,7 @@ package kvraft
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/gob"
 	"errors"
 	"testing"
@@ -176,7 +177,11 @@ func TestChangesSnapshotAtTimestamp(t *testing.T) {
 	snapshotAt := func(at uint64, after string, limit int) (SnapshotPage, error) {
 		server.stateMu.RLock()
 		defer server.stateMu.RUnlock()
-		return server.changesSnapshot(taggedShard(), at, []byte(after), limit)
+		cursor, err := base64.RawURLEncoding.DecodeString(after)
+		if err != nil {
+			return SnapshotPage{}, err
+		}
+		return server.changesSnapshot(taggedShard(), at, cursor, limit)
 	}
 	collect := func(at uint64) map[string]string {
 		seen, after := map[string]string{}, ""
