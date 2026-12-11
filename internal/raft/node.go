@@ -37,6 +37,7 @@ type Node struct {
 	lastApplied int
 	nextIndex   map[int]int
 	matchIndex  map[int]int
+	lastReply   map[int]time.Time
 
 	electionDeadline  time.Time
 	lastLeaderContact time.Time
@@ -69,6 +70,7 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		role:       Follower,
 		nextIndex:  map[int]int{},
 		matchIndex: map[int]int{},
+		lastReply:  map[int]time.Time{},
 		stopCh:     make(chan struct{}),
 	}
 	state, err := persister.ReadState()
@@ -197,6 +199,10 @@ func (node *Node) tick() {
 	if heartbeatDue {
 		node.lastHeartbeatSent = now
 	}
+	if node.role == Leader && !node.hasQuorumContact(now) {
+		node.stepDownWithoutQuorum()
+		heartbeatDue = false
+	}
 	node.mu.Unlock()
 
 	if heartbeatDue {
@@ -205,6 +211,22 @@ func (node *Node) tick() {
 	if electionDue {
 		node.startElection()
 	}
+}
+
+func (node *Node) hasQuorumContact(now time.Time) bool {
+	reachable := 1
+	for _, peerID := range node.otherPeers() {
+		if now.Sub(node.lastReply[peerID]) < node.config.ElectionTimeoutMax {
+			reachable++
+		}
+	}
+	return reachable >= node.majority()
+}
+
+func (node *Node) stepDownWithoutQuorum() {
+	node.role = Follower
+	node.leaderID = -1
+	node.resetElectionDeadline()
 }
 
 func (node *Node) becomeFollower(term int) {
@@ -442,6 +464,7 @@ func (node *Node) becomeLeader() {
 	for _, peerID := range node.otherPeers() {
 		node.nextIndex[peerID] = lastIndex + 1
 		node.matchIndex[peerID] = 0
+		node.lastReply[peerID] = time.Now()
 	}
 	node.lastHeartbeatSent = time.Time{}
 }
@@ -536,6 +559,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	if node.role != Leader || node.currentTerm != args.Term {
 		return
 	}
+	node.lastReply[peerID] = time.Now()
 	node.matchIndex[peerID] = max(node.matchIndex[peerID], args.LastIncludedIndex)
 	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
 }
@@ -597,6 +621,7 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 	if node.role != Leader || node.currentTerm != args.Term {
 		return
 	}
+	node.lastReply[peerID] = time.Now()
 
 	if reply.Success {
 		matched := args.PrevLogIndex + len(args.Entries)
