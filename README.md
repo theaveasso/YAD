@@ -93,7 +93,7 @@ make chaos-stop         # remove every experiment
 
 ![Chaos Mesh kills the leader three times: one leader per term, terms only go up, requests keep flowing](docs/images/chaos-leader-kills.gif)
 
-`TestE2ELinearizableUnderChaos` runs 6 clients against `localhost:8080` for 60 s
+`TestE2ELinearizableUnderChaos` runs 6 clients against `127.0.0.1:8080` for 60 s
 with the schedules on and the leader killed every 20 s, records every call with
 its start and end time, and runs the linearizability checker on the history. A
 write that timed out counts as "may have happened, at any time after it

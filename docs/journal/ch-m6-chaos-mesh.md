@@ -172,7 +172,7 @@ A checker that always says "ok" proves nothing. Two tests guard it, both in CI (
 | `TestRemoteClientsAreLinearizableUnderPartitions` | 4 HTTP clients against an in-process 3-node cluster while random nodes are cut off: **ok** (1141 operations) |
 | `TestRemoteHistoryCatchesStaleLocalReads` | Same, but nodes answer reads from their own store without asking Raft (a deliberately broken server): **illegal** on the first try |
 
-And the e2e test fails if chaos did too little: fewer than 2 leader kills, fewer than 2 pods replaced, no rise in the term, or fewer than 1000 operations.
+And the e2e test fails if chaos did too little: fewer than 2 leader kills, no pod really replaced, no network fault run, no rise in the term, or fewer than 1000 operations.
 
 ---
 
@@ -205,9 +205,9 @@ Read it inside out: the highest term any pod reports; the processes whose term i
 | The first e2e run reported **"yad-0 and yad-2 both lead term 15"** | Not Raft. My query used `max by (pod)`, which merged the killed `yad-0` (last sample: leader, term 14) with the new `yad-0` (follower, term 15) into "leader, term 15". A replaced pod has a new IP, so Prometheus sees a new `instance` | Pair `is_leader` and `term` per scrape target (`pod`, `instance`), in the test and in the panel |
 | The second run's history was **illegal**, on 14 keys | Not Raft either. The keys `key0..key29` still held values from the first run; the checker assumes every key starts empty | `KVWorkload.KeyPrefix`, a new one per run (`chaos-<nanoseconds>-`) |
 | On a brand-new cluster the dashboard check **passed while seeing almost nothing**: "exactly one leader" at 2 of 13 steps, no error | Prometheus hadn't started scraping YAD yet. My checks only looked at the samples that existed, so no data meant nothing to fail | The test waits until Prometheus has all 3 pods before starting chaos, and fails if any step has no data or fewer than 60 % of steps show exactly one leader. Re-run over that same empty minute: `YAD data for only 3 of 12 steps` |
-| Every request from the tests took ~250 ms | On Windows, `localhost` tries IPv6 `::1` first; kind only maps `127.0.0.1`, so each new connection waited for the IPv6 attempt to fail (curl: 250 ms vs 45 ms) | The e2e tests use `127.0.0.1:8080` |
+| Each new connection to `localhost:8080` cost about 200 ms extra (curl: 250 ms vs 45 ms per PUT) | On Windows, `localhost` tries IPv6 `::1` first; kind only maps `127.0.0.1`, so a new connection waits for the IPv6 attempt to fail. `RemoteStore` reuses connections, so the e2e test barely noticed | The e2e tests use `127.0.0.1:8080` |
 | The first GIF showed **no leader for ~15 s** | A leader kill landed inside an 8 s partition of another pod: 2 of 3 pods unusable, no majority. That's Raft doing its job (refuse rather than risk two answers). A follower kill followed by a leader kill, without a partition, elected a new leader within about a second (polled every 200 ms from inside a pod) | Nothing to fix. The recording kills the leader outside the partition windows so it shows the common case; the e2e test doesn't avoid the overlap |
-| Requests through Docker Desktop's port mapping take ~40 ms, inside the cluster < 1 ms | Docker Desktop's networking between Windows and the WSL2 VM | Known; it only limits how many operations the test sends |
+| A request takes about 40 ms, even from inside the leader's pod (200 GETs in 8 s; `/status` 200 times in under 1 s) | Not the network (from the laptop it's about 45 ms). Most likely the cost of one Raft round: wait for the next 10 ms tick, write the Raft state to disk on the leader and a follower, apply. Not profiled yet | Not fixed in M6; it limits how many operations the test sends. Batching proposals is a later idea |
 
 ---
 
@@ -219,6 +219,7 @@ Read it inside out: the highest term any pod reports; the processes whose term i
 - **No clock faults** (`TimeChaos`). Raft doesn't trust clocks for safety (only for timeouts), but leases (M9b) will, and that's when clock skew needs testing.
 - **The checker runs once, at the end.** 60 s of history (about 1500–2200 operations on 30 keys) checks in milliseconds; much longer or hotter runs would need more keys to keep the search small.
 - The latency histogram's top bucket is 1 s, so the dashboard's p99 shows "1 s" for anything slower (timeouts are 2–5 s).
+- **About 40 ms per request**, inside the cluster too: every write and read goes through one Raft round. Not profiled, no batching yet.
 - **Next (M7): partitioning.** Several Raft groups, each owning a range of keys.
 
 ---

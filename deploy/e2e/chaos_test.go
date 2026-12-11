@@ -85,6 +85,10 @@ func killLeaders(ctx context.Context, t *testing.T) []string {
 		case <-ticker.C:
 		}
 		leader := currentLeader()
+		for attempt := 0; leader == "" && attempt < 5 && ctx.Err() == nil; attempt++ {
+			time.Sleep(time.Second)
+			leader = currentLeader()
+		}
 		if leader == "" {
 			t.Logf("%s: no leader to kill right now", time.Now().Format("15:04:05"))
 			continue
@@ -177,8 +181,8 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	if len(history) < minimumOperations {
 		t.Errorf("only %d operations finished, want at least %d", len(history), minimumOperations)
 	}
-	if len(killedLeaders) < 2 || endTerm <= startTerm || podsReplaced < 2 {
-		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, term %d -> %d", len(killedLeaders), podsReplaced, startTerm, endTerm)
+	if len(killedLeaders) < 2 || endTerm <= startTerm || podsReplaced < 1 || networkFaults < 1 {
+		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, %d network faults, term %d -> %d", len(killedLeaders), podsReplaced, networkFaults, startTerm, endTerm)
 	}
 	checkDashboard(t, chaosStarted, chaosEnded)
 }
