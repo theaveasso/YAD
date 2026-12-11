@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "yad.name" . }}
+  labels:
+    {{- include "yad.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "yad.name" . }}
+  replicas: {{ .Values.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "yad.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "yad.labels" . | nindent 8 }}
+      annotations:
+        yad/image-id: {{ .Values.image.id | quote }}
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: yad
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Never
+          args:
+            - --id-from-hostname
+            - --peers={{ include "yad.addresses" (list . .Values.raftPort) }}
+            - --peer-http={{ include "yad.addresses" (list . .Values.httpPort) }}
+            - --http=:{{ .Values.httpPort }}
+            - --dir=/data
+            - --max-raft-state={{ int .Values.maxRaftState }}
+          ports:
+            - name: raft
+              containerPort: {{ .Values.raftPort }}
+            - name: http
+              containerPort: {{ .Values.httpPort }}
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.storage }}

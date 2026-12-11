@@ -2,3 +2,4 @@ data/
 .git/
 .superpowers/
 docs/
+infra/**/.terraform/

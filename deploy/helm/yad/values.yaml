@@ -1,0 +1,19 @@
+replicas: 3
+
+image:
+  repository: yad
+  tag: dev
+  id: ""
+
+raftPort: 7000
+httpPort: 8000
+clientNodePort: 30080
+storage: 1Gi
+maxRaftState: 1048576
+
+serviceMonitor:
+  enabled: true
+  interval: 5s
+
+dashboard:
+  enabled: true

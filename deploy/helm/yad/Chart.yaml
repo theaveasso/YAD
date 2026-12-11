@@ -1,0 +1,6 @@
+apiVersion: v2
+name: yad
+description: YAD, a distributed key-value store, as a Raft StatefulSet
+type: application
+version: 0.1.0
+appVersion: "m4"

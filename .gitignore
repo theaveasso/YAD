@@ -2,3 +2,9 @@
 /bin/
 
 *.test
+
+.terraform/
+*.tfstate
+*.tfstate.backup
+
+infra/main/yad-config
