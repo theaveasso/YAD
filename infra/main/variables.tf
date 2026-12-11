@@ -1,6 +1,12 @@
-variable "floci_endpoint" {
+variable "aws_endpoint" {
+  type        = string
+  default     = null
+  description = "S3 endpoint override for a local emulator such as Floci; null means real AWS."
+}
+
+variable "aws_region" {
   type    = string
-  default = "http://localhost:4566"
+  default = "us-east-1"
 }
 
 variable "yad_image" {

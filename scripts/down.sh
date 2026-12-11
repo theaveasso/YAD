@@ -2,6 +2,7 @@
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/floci-env.sh"
 export PATH="$PATH:${LOCALAPPDATA:-}/Microsoft/WinGet/Links"
 
 if [ -n "$(docker ps -q --filter name=^floci$)" ]; then

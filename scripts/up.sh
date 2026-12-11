@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$repo_root/scripts/floci-env.sh"
 build_context="${YAD_BUILD_CONTEXT:-$repo_root}"
 floci_image="floci/floci:2.6.0"
 export PATH="$PATH:${LOCALAPPDATA:-}/Microsoft/WinGet/Links"
@@ -18,7 +19,7 @@ if [ -z "$(docker ps -q --filter name=^floci$)" ]; then
 fi
 echo "waiting for Floci on localhost:4566"
 for attempt in $(seq 1 60); do
-  curl -s -o /dev/null http://localhost:4566 && break
+  curl -s -o /dev/null "$floci_url" && break
   sleep 1
 done
 
@@ -28,7 +29,7 @@ image_id="$(docker image inspect yad:dev --format '{{.Id}}')"
 tofu -chdir="$repo_root/infra/bootstrap" init -input=false >/dev/null
 tofu -chdir="$repo_root/infra/bootstrap" apply -input=false -auto-approve
 
-tofu -chdir="$repo_root/infra/main" init -input=false -reconfigure >/dev/null
+tofu -chdir="$repo_root/infra/main" init -input=false -reconfigure -backend-config=floci.s3.tfbackend >/dev/null
 tofu -chdir="$repo_root/infra/main" apply -input=false -auto-approve -var "yad_image_id=$image_id"
 
 cat <<MESSAGE

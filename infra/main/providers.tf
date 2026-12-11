@@ -1,14 +1,16 @@
+locals {
+  emulated_aws = var.aws_endpoint != null
+}
+
 provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "test"
-  secret_key                  = "test"
-  skip_credentials_validation = true
-  skip_requesting_account_id  = true
-  skip_metadata_api_check     = true
-  s3_use_path_style           = true
+  region                      = var.aws_region
+  skip_credentials_validation = local.emulated_aws
+  skip_requesting_account_id  = local.emulated_aws
+  skip_metadata_api_check     = local.emulated_aws
+  s3_use_path_style           = local.emulated_aws
 
   endpoints {
-    s3 = var.floci_endpoint
+    s3 = var.aws_endpoint
   }
 }
 
