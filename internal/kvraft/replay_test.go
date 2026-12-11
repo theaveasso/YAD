@@ -11,6 +11,8 @@ func TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes(t *testing.T) {
 		{Operation: OperationPut, Key: key, Value: []byte("1")},
 		{Operation: OperationCommit, Shard: taggedShard(), Snapshot: 1, Key: key, Writes: []TxnWrite{{Key: key, Value: []byte("2")}}, ClientID: 4, Sequence: 1},
 		{Operation: OperationGet, Key: key},
+		rangedCommit(1, 5),
+		rangedCommit(2, 6),
 		{Operation: OperationDelete, Key: key},
 		{Operation: OperationGet, Key: key},
 	}
@@ -25,6 +27,9 @@ func TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes(t *testing.T) {
 	if firstAnswers[1] != `{"committed":true,"commitTs":2}|<nil>` {
 		t.Fatalf("the commit in the log should have committed: %s", firstAnswers[1])
 	}
+	if firstAnswers[3] != `{"committed":false,"reason":"read_range_conflict"}|<nil>` || firstAnswers[4] != `{"committed":true,"commitTs":3}|<nil>` {
+		t.Fatalf("ranged commits: %s and %s, want a range conflict and a commit at 3", firstAnswers[3], firstAnswers[4])
+	}
 
 	restarted := newStandaloneBareServer()
 	restarted.store = first.store
@@ -36,6 +41,13 @@ func TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes(t *testing.T) {
 	if restarted.state.Txn[taggedShard()].Clock != first.state.Txn[taggedShard()].Clock {
 		t.Fatalf("clock after replay %d, first time %d", restarted.state.Txn[taggedShard()].Clock, first.state.Txn[taggedShard()].Clock)
 	}
+}
+
+func rangedCommit(snapshot, clientID uint64) Command {
+	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: snapshot, Isolation: IsolationSerializable, ClientID: clientID, Sequence: 1,
+		ReadRanges: []KeyRange{PrefixRange([]byte(tagged + "x"))}, Writes: []TxnWrite{{Key: []byte(tagged + "y"), Value: []byte("seen no x change")}}}
+	command.Key = routingKey(command)
+	return command
 }
 
 func TestSnapshotsAndTransfersLeaveOutVersionsAboveTheClock(t *testing.T) {

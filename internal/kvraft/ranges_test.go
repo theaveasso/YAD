@@ -152,3 +152,29 @@ func TestValidationTooLong(t *testing.T) {
 		t.Fatalf("a commit without ranges = %+v, want committed", outcome)
 	}
 }
+
+func TestRangedCommitAfterTrimAndVacuum(t *testing.T) {
+	server := newStandaloneBareServer()
+	for count := range 6 {
+		put(server, tagged+"booking/old", string(rune('a'+count)), 0, 0)
+	}
+	tooOld := uint64(2)
+	snapshot := begin(t, server)
+	put(server, tagged+"booking/new", "inserted after the snapshot", 0, 0)
+	advanceWatermark(server, taggedShard(), snapshot)
+	var floors [len(server.state.Txn)]uint64
+	floors[taggedShard()] = snapshot
+	server.applyCommand(Command{Operation: OperationTrimFeed, FeedFloors: floors})
+	if server.state.Txn[taggedShard()].FeedFloor != snapshot {
+		t.Fatalf("feed floor %d, want %d", server.state.Txn[taggedShard()].FeedFloor, snapshot)
+	}
+	if outcome := commit(t, server, serializableBooking(tooOld, "harry")); outcome.Reason != AbortSnapshotTooOld {
+		t.Fatalf("ranged commit below the watermark = %+v, want %s", outcome, AbortSnapshotTooOld)
+	}
+	if outcome := commit(t, server, serializableBooking(snapshot, "ida")); outcome.Reason != AbortReadRangeConflict {
+		t.Fatalf("ranged commit at the watermark = %+v, want %s", outcome, AbortReadRangeConflict)
+	}
+	if outcome := commit(t, server, serializableBooking(snapshot+1, "jo")); !outcome.Committed {
+		t.Fatalf("ranged commit after the insert = %+v, want committed", outcome)
+	}
+}
