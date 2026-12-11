@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,11 +15,15 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/raft"
+	"github.com/theaveasso/YAD/internal/snapshotarchive"
 )
+
+const restoreTimeout = time.Minute
 
 func main() {
 	id := flag.Int("id", 0, "this node's ID")
@@ -28,6 +33,10 @@ func main() {
 	httpListen := flag.String("http", "", "HTTP listen address (default: this node's entry in --peer-http)")
 	dataDir := flag.String("dir", "", "data directory (default: ./data/node<id>)")
 	maxRaftState := flag.Int("max-raft-state", 1<<20, "snapshot once the Raft state grows past this many bytes (0 = never)")
+	var archive archiveSettings
+	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
+	flag.StringVar(&archive.bucket, "s3-bucket", "", "S3 bucket for snapshots; empty disables upload and restore. Login from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY")
+	flag.StringVar(&archive.region, "s3-region", "us-east-1", "S3 region")
 	flag.Parse()
 
 	if *idFromHostname {
@@ -40,7 +49,7 @@ func main() {
 		}
 	}
 
-	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState); err != nil {
+	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState, archive); err != nil {
 		log.Fatalf("yad-server: %v", err)
 	}
 }
@@ -72,7 +81,12 @@ func listenAddressFor(advertised string) (string, error) {
 	return ":" + port, nil
 }
 
-func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftState int) error {
+func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftState int, archiveFlags archiveSettings) error {
+	archive, err := newArchive(archiveFlags, os.Getenv)
+	if err != nil {
+		return err
+	}
+
 	raftAddresses, err := parseAddresses(peersFlag)
 	if err != nil {
 		return err
@@ -119,12 +133,24 @@ func run(id int, peersFlag, peerHTTPFlag, httpListen, dataDir string, maxRaftSta
 	if err != nil {
 		return err
 	}
+	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState}
+	if archive != nil {
+		uploader := snapshotarchive.NewUploader(archive, id)
+		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
+		uploader.SetRestoredIndex(restoreIfEmpty(restoreCtx, persister, archive, kvraft.CheckSnapshot))
+		cancelRestore()
+		uploadCtx, stopUploads := context.WithCancel(context.Background())
+		defer stopUploads()
+		go uploader.Run(uploadCtx)
+		options.OnSnapshot = uploader.Offer
+		options.ExtraMetrics = uploader.WritePrometheus
+	}
 	node, err := raft.NewNode(raft.DefaultConfig(id, peerIDs), raft.NewRPCTransport(raftAddresses), persister, applyCh)
 	if err != nil {
 		return err
 	}
 	go raft.ServeRPC(raftListener, node)
-	server := kvraft.NewServer(node, store, applyCh, persister, kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState})
+	server := kvraft.NewServer(node, store, applyCh, persister, options)
 	node.Start()
 	defer node.Stop()
 

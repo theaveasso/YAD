@@ -48,3 +48,9 @@ func restoreSnapshot(store kv.Store, data []byte) (map[uint64]uint64, error) {
 	}
 	return snapshot.LastSequence, nil
 }
+
+// CheckSnapshot reports whether data decodes as a store snapshot.
+func CheckSnapshot(data []byte) error {
+	var snapshot storeSnapshot
+	return gob.NewDecoder(bytes.NewReader(data)).Decode(&snapshot)
+}

@@ -17,10 +17,12 @@ import (
 )
 
 type clusterProcess struct {
-	command   *exec.Cmd
-	arguments []string
-	binary    string
-	httpAddr  string
+	command     *exec.Cmd
+	arguments   []string
+	environment []string
+	binary      string
+	httpAddr    string
+	dataDir     string
 }
 
 func freeAddresses(t *testing.T, count int) []string {
@@ -64,22 +66,30 @@ func joinAddresses(addresses []string) string {
 
 func startCluster(t *testing.T, size int) []*clusterProcess {
 	t.Helper()
+	return startClusterWith(t, size, nil, nil)
+}
+
+func startClusterWith(t *testing.T, size int, extraArguments, environment []string) []*clusterProcess {
+	t.Helper()
 	binary := buildServer(t)
 	addresses := freeAddresses(t, size*2)
 	raftAddresses, httpAddresses := addresses[:size], addresses[size:]
 
 	var processes []*clusterProcess
 	for id := range size {
+		dataDir := t.TempDir()
 		process := &clusterProcess{
-			binary:   binary,
-			httpAddr: httpAddresses[id],
-			arguments: []string{
+			binary:      binary,
+			httpAddr:    httpAddresses[id],
+			dataDir:     dataDir,
+			environment: environment,
+			arguments: append([]string{
 				"--id", fmt.Sprint(id),
 				"--peers", joinAddresses(raftAddresses),
 				"--peer-http", joinAddresses(httpAddresses),
-				"--dir", t.TempDir(),
+				"--dir", dataDir,
 				"--max-raft-state", "4096",
-			},
+			}, extraArguments...),
 		}
 		process.start(t)
 		processes = append(processes, process)
@@ -95,6 +105,7 @@ func startCluster(t *testing.T, size int) []*clusterProcess {
 func (process *clusterProcess) start(t *testing.T) {
 	t.Helper()
 	process.command = exec.Command(process.binary, process.arguments...)
+	process.command.Env = append(os.Environ(), process.environment...)
 	process.command.Stdout, process.command.Stderr = os.Stderr, os.Stderr
 	if err := process.command.Start(); err != nil {
 		t.Fatal(err)

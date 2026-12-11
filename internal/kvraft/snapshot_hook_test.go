@@ -61,3 +61,18 @@ func TestExtraMetricsAppended(t *testing.T) {
 		t.Fatalf("/metrics is missing the extra metrics:\n%s", recorder.Body.String())
 	}
 }
+
+func TestCheckSnapshot(t *testing.T) {
+	store := memstore.New()
+	store.Put([]byte("k"), []byte("v"))
+	data, err := encodeSnapshot(store, map[uint64]uint64{7: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSnapshot(data); err != nil {
+		t.Fatalf("CheckSnapshot(valid) = %v", err)
+	}
+	if err := CheckSnapshot([]byte("garbage")); err == nil {
+		t.Fatal("CheckSnapshot accepted garbage")
+	}
+}
