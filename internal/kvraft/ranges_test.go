@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 )
 
@@ -176,5 +177,41 @@ func TestRangedCommitAfterTrimAndVacuum(t *testing.T) {
 	}
 	if outcome := commit(t, server, serializableBooking(snapshot+1, "jo")); !outcome.Committed {
 		t.Fatalf("ranged commit after the insert = %+v, want committed", outcome)
+	}
+}
+
+func TestOversizedCommitsAreRefusedBeforeTheLogAndAtApply(t *testing.T) {
+	base := func() Command {
+		command := Command{Operation: OperationCommit, Shard: taggedShard(), Isolation: IsolationSerializable, ClientID: 11, Sequence: 1,
+			Writes: []TxnWrite{{Key: []byte(tagged + "x"), Value: []byte("1")}}}
+		command.Key = routingKey(command)
+		return command
+	}
+	tooManyRanges := base()
+	for range maxCommitRanges + 1 {
+		tooManyRanges.ReadRanges = append(tooManyRanges.ReadRanges, bookings())
+	}
+	tooManyReads := base()
+	for range maxCommitReads + 1 {
+		tooManyReads.Reads = append(tooManyReads.Reads, []byte(tagged+"r"))
+	}
+	tooManyWrites := base()
+	for count := range maxCommitWrites {
+		tooManyWrites.Writes = append(tooManyWrites.Writes, TxnWrite{Key: []byte(tagged + "w" + strconv.Itoa(count)), Value: []byte("1")})
+	}
+	for name, command := range map[string]Command{"ranges": tooManyRanges, "reads": tooManyReads, "writes": tooManyWrites} {
+		if err := checkSingleShard(command); !errors.Is(err, ErrBadCommit) {
+			t.Errorf("too many %s: %v before the log, want ErrBadCommit", name, err)
+		}
+		server := newStandaloneBareServer()
+		if result := server.applyCommand(command); !errors.Is(result.err, ErrBadCommit) || server.state.Txn[taggedShard()].Clock != 0 {
+			t.Errorf("too many %s at apply: %v, clock %d; want ErrBadCommit and nothing written", name, result.err, server.state.Txn[taggedShard()].Clock)
+		}
+	}
+	atTheCaps := base()
+	atTheCaps.ReadRanges = tooManyRanges.ReadRanges[:maxCommitRanges]
+	atTheCaps.Reads = tooManyReads.Reads[:maxCommitReads]
+	if err := checkSingleShard(atTheCaps); err != nil {
+		t.Fatalf("a commit at the caps: %v", err)
 	}
 }

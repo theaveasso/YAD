@@ -26,9 +26,15 @@ const (
 	AbortValidationTooLong = "validation_too_long"
 )
 
+const (
+	maxCommitRanges = 256
+	maxCommitReads  = 4096
+	maxCommitWrites = 4096
+)
+
 var (
 	ErrCrossShard       = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
-	ErrBadCommit        = errors.New("kvraft: a commit needs a valid shard, at least one write, isolation snapshot or serializable, and a client ID")
+	ErrBadCommit        = errors.New("kvraft: a commit needs a valid shard, 1 to 4096 writes, at most 4096 reads and 256 ranges, isolation snapshot or serializable, and a client ID")
 	ErrSnapshotAhead    = errors.New("kvraft: this node has not applied that snapshot yet")
 	ErrSnapshotTooOld   = errors.New("kvraft: snapshot too old, its versions were vacuumed")
 	ErrIsolationTooWeak = errors.New("kvraft: this cluster only accepts serializable commits (--min-isolation serializable)")
@@ -70,6 +76,9 @@ func routingKey(command Command) []byte {
 func checkSingleShard(command Command) error {
 	validIsolation := command.Isolation == "" || command.Isolation == IsolationSnapshot || command.Isolation == IsolationSerializable
 	if command.Shard < 0 || command.Shard >= shardctrl.NumShards || len(command.Writes) == 0 || !validIsolation {
+		return ErrBadCommit
+	}
+	if len(command.Writes) > maxCommitWrites || len(command.Reads) > maxCommitReads || len(command.ReadRanges) > maxCommitRanges {
 		return ErrBadCommit
 	}
 	for _, write := range command.Writes {
@@ -223,6 +232,9 @@ func (server *Server) snapshotScan(command Command) (SnapshotPage, error) {
 	limit := command.Limit
 	if limit <= 0 || limit > maxChangesPerRead {
 		limit = maxChangesPerRead
+	}
+	if server.options.maxScanPage > 0 {
+		limit = min(limit, server.options.maxScanPage)
 	}
 	if !server.state.serves(shard) {
 		return SnapshotPage{}, ErrWrongGroup

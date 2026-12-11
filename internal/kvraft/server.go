@@ -57,6 +57,7 @@ type ServerOptions struct {
 	dropMovedTxnState      bool
 	skipWriteConflictCheck bool
 	skipRangeValidation    bool
+	maxScanPage            int
 	dropMovedFeed          bool
 
 	followerReadsSkipReadIndex bool

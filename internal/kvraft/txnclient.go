@@ -102,7 +102,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 	covered := KeyRange{Start: bytes.Clone(keyRange.Start), End: bytes.Clone(keyRange.End)}
 	from := keyRange.Start
 	for {
-		page, err := txn.scanPage(from, keyRange.End, limit)
+		page, more, err := txn.scanPage(from, keyRange.End, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +110,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 			stored[string(pair.Key)] = string(pair.Value)
 			from = append(bytes.Clone(pair.Key), 0x00)
 		}
-		if len(page) < txn.pageSize(limit) || bytes.Compare(from, keyRange.End) >= 0 {
+		if !more || bytes.Compare(from, keyRange.End) >= 0 {
 			break
 		}
 		covered.End = from
@@ -144,28 +144,28 @@ func (txn *RemoteTxn) pageSize(limit int) int {
 	return size
 }
 
-func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, error) {
+func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, bool, error) {
 	path := "/txn/scan?shard=" + strconv.Itoa(txn.started.Shard) + "&snapshot=" + strconv.FormatUint(txn.started.Snapshot, 10) +
 		"&start=" + url.QueryEscape(string(from)) + "&end=" + url.QueryEscape(string(end)) + "&limit=" + strconv.Itoa(txn.pageSize(limit))
 	body, err := txn.store.do(http.MethodGet, path, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var page SnapshotPage
 	if err := json.Unmarshal(body, &page); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	pairs := make([]kv.KV, 0, len(page.Pairs))
 	for _, pair := range page.Pairs {
 		key, value := pair.Key, pair.Value
 		if pair.Base64 {
 			if key, value, err = fromBase64(key, value); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 		pairs = append(pairs, kv.KV{Key: []byte(key), Value: []byte(value)})
 	}
-	return pairs, nil
+	return pairs, page.More, nil
 }
 
 func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered KeyRange) map[string]string {

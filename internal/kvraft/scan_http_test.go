@@ -202,3 +202,37 @@ func TestScanStopsWhenAFullPageEndsAtTheRangeEnd(t *testing.T) {
 		t.Fatalf("scan = %q, %v; want a and b", scannedKeys(pairs), err)
 	}
 }
+
+func TestScanFollowsMoreWhenTheServerPageIsSmaller(t *testing.T) {
+	cluster := newHTTPClusterWith(t, ServerOptions{maxScanPage: 2})
+	store := remoteStoreFor(cluster, cluster.leader())
+	for _, key := range []string{"a", "b", "c", "d", "e"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 0)
+	if err != nil || scannedKeys(pairs) != "slot/a=stored slot/b=stored slot/c=stored slot/d=stored slot/e=stored" {
+		t.Fatalf("scan through a server with pages of 2 = %q, %v; want all five", scannedKeys(pairs), err)
+	}
+	limited, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	pairs, _ = limited.ScanPrefix([]byte("{room}slot/"), 3)
+	if scannedKeys(pairs) != "slot/a=stored slot/b=stored slot/c=stored" || string(limited.ranges[0].End) != "{room}slot/c\x00" {
+		t.Fatalf("limit 3 through pages of 2 = %q covering up to %q", scannedKeys(pairs), limited.ranges[0].End)
+	}
+}
+
+func TestOversizedCommitIsA400(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.followerID())
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	for range maxCommitRanges + 1 {
+		txn.ranges = append(txn.ranges, PrefixRange([]byte("{room}slot/")))
+	}
+	txn.Put([]byte("{room}x"), []byte("1"))
+	if _, err := txn.Commit(); !errors.Is(err, ErrBadCommit) {
+		t.Fatalf("commit with %d ranges: %v, want ErrBadCommit (400)", maxCommitRanges+1, err)
+	}
+	if _, err := store.Get([]byte("{room}x")); !errors.Is(err, kv.ErrNotFound) {
+		t.Fatalf("x after the refused commit: %v, want not found", err)
+	}
+}
