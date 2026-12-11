@@ -57,33 +57,45 @@ func (client *Client) Query(ctx context.Context, num int) (Config, error) {
 const latestReplicaTimeout = 500 * time.Millisecond
 
 // Latest asks every replica for its newest config and returns the highest-numbered answer
-// once a majority has answered, or once every replica has answered or timed out.
+// once a majority has answered (including the last known leader, which has applied every change this client made),
+// or once every replica has answered or timed out.
 func (client *Client) Latest(ctx context.Context) (Config, error) {
 	ctx, cancel := context.WithTimeout(ctx, latestReplicaTimeout)
 	defer cancel()
-	answers := make(chan Config, len(client.addresses))
+	client.mu.Lock()
+	knownLeader := client.leader
+	client.mu.Unlock()
+	type answer struct {
+		address string
+		config  Config
+	}
+	answers := make(chan answer, len(client.addresses))
 	for _, address := range client.addresses {
 		go func() {
 			config, err := client.queryOne(ctx, address, -1)
 			if err != nil {
 				config.Num = -1
 			}
-			answers <- config
+			answers <- answer{address: address, config: config}
 		}()
 	}
 	majority := len(client.addresses)/2 + 1
 	newest := Config{Num: -1}
 	answered := 0
+	leaderHeard := knownLeader == ""
 	for range client.addresses {
-		answer := <-answers
-		if answer.Num < 0 {
+		reply := <-answers
+		if reply.address == knownLeader {
+			leaderHeard = true
+		}
+		if reply.config.Num < 0 {
 			continue
 		}
 		answered++
-		if answer.Num > newest.Num {
-			newest = answer
+		if reply.config.Num > newest.Num {
+			newest = reply.config
 		}
-		if answered >= majority {
+		if answered >= majority && leaderHeard {
 			break
 		}
 	}
