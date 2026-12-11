@@ -147,7 +147,7 @@ the Grafana dashboard.
 
 ### Shards and replica groups
 
-The key space is hashed into 12 shards (`FNV-1a(key) mod 12`). Each replica group
+The key space is hashed into 12 shards (`FNV-1a(key) mod 12`; a key with a `{tag}` hashes only the tag, so `{t}a` and `{t}b` share a shard). Each replica group
 is its own Raft group and serves the shards the **shard controller** gives it.
 The controller is a 3-pod Raft group too; it keeps numbered configurations
 (config N: shard → group, group → its pods) and moves as few shards as possible
