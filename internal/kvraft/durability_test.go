@@ -6,6 +6,7 @@ import (
 
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/raft"
+	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 func applyAt(t *testing.T, server *Server, index int, command Command) {
@@ -25,12 +26,12 @@ func TestKVDuplicateRetryAppliedOnce(t *testing.T) {
 	applyAt(t, server, 2, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("2"), ClientID: 9, Sequence: 1})
 	applyAt(t, server, 3, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("1"), ClientID: 7, Sequence: 1})
 
-	if value, _ := store.Get([]byte("x")); string(value) != "2" {
+	if value, _ := storedValue(store, "x"); string(value) != "2" {
 		t.Fatalf("x = %q, want \"2\": client 7's retry of sequence 1 was applied a second time and overwrote client 9's write", value)
 	}
 
 	applyAt(t, server, 4, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("3"), ClientID: 7, Sequence: 2})
-	if value, _ := store.Get([]byte("x")); string(value) != "3" {
+	if value, _ := storedValue(store, "x"); string(value) != "3" {
 		t.Fatalf("x = %q, want \"3\": client 7's next request (sequence 2) must still be applied", value)
 	}
 }
@@ -40,7 +41,7 @@ func TestKVNoClientIDIsNeverDeduplicated(t *testing.T) {
 	server := NewServer(nil, store, make(chan raft.ApplyMsg), raft.NewMemoryPersister(), ServerOptions{})
 	applyAt(t, server, 1, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("1")})
 	applyAt(t, server, 2, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("2")})
-	if value, _ := store.Get([]byte("x")); string(value) != "2" {
+	if value, _ := storedValue(store, "x"); string(value) != "2" {
 		t.Fatalf("x = %q, want \"2\": requests without a client ID must never be treated as duplicates", value)
 	}
 }
@@ -106,4 +107,8 @@ func TestKVSnapshotRestart(t *testing.T) {
 			t.Fatalf("after restart from snapshots (fresh empty stores), k%d = %q, %v; want %d", number%20, value, err, number)
 		}
 	}
+}
+
+func storedValue(store *memstore.Store, key string) ([]byte, error) {
+	return store.Get(storageKey(shardctrl.ShardOf([]byte(key)), []byte(key), 0))
 }

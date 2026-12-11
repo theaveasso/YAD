@@ -26,7 +26,7 @@ func TestRestoreSnapshotWritesOnlyTheDifference(t *testing.T) {
 	for _, key := range []string{"a", "b", "c", "d"} {
 		source.Put([]byte(key), []byte("value-"+key))
 	}
-	data, err := encodeSnapshot(source, map[uint64]uint64{7: 3})
+	data, err := encodeSnapshot(source, stateWithClient(7, 3))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestRestoreSnapshotWritesOnlyTheDifference(t *testing.T) {
 	target.Store.Put([]byte("b"), []byte("stale"))
 	target.Store.Put([]byte("gone"), []byte("not in the snapshot"))
 
-	lastSequence, err := restoreSnapshot(target, data)
+	state, err := restoreSnapshot(target, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,13 @@ func TestRestoreSnapshotWritesOnlyTheDifference(t *testing.T) {
 			t.Fatalf("store after restore = %v, want %v", got, want)
 		}
 	}
-	if lastSequence[7] != 3 {
-		t.Errorf("lastSequence = %v, want client 7 at 3", lastSequence)
+	if state.LastSequence[0][7] != 3 {
+		t.Errorf("duplicate table = %v, want client 7 at 3", state.LastSequence[0])
 	}
+}
+
+func stateWithClient(clientID, sequence uint64) groupState {
+	state := newStandaloneState()
+	state.LastSequence[0] = map[uint64]uint64{clientID: sequence}
+	return state
 }

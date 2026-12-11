@@ -3,12 +3,20 @@ package kvraft
 import (
 	"bytes"
 	"encoding/gob"
+
+	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 const (
 	OperationPut    = "put"
 	OperationDelete = "delete"
 	OperationGet    = "get"
+
+	OperationReconfigure    = "reconfigure"
+	OperationInstallShard   = "install-shard"
+	OperationDeleteShard    = "delete-shard"
+	OperationShardConfirmed = "shard-confirmed"
 )
 
 type Command struct {
@@ -18,6 +26,12 @@ type Command struct {
 	RequestID uint64
 	ClientID  uint64
 	Sequence  uint64
+
+	Config       shardctrl.Config
+	ConfigNum    int
+	Shard        int
+	Pairs        []kv.KV
+	LastSequence map[uint64]uint64
 }
 
 func encodeCommand(command Command) ([]byte, error) {

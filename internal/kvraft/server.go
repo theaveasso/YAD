@@ -6,10 +6,12 @@ import (
 	"io"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/raft"
+	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 var (
@@ -30,8 +32,17 @@ type ServerOptions struct {
 	// OnSnapshot is called on the apply goroutine after each local snapshot; it must not block.
 	OnSnapshot func(index, term int, data []byte)
 	// ExtraMetrics writes more Prometheus lines at the end of /metrics.
-	ExtraMetrics     func(io.Writer)
-	unsafeLocalReads bool
+	ExtraMetrics func(io.Writer)
+	// Group is this replica group's ID; with no Controller the server owns every shard.
+	Group      int
+	Controller ConfigSource
+	// GroupServers are the client-facing HTTP addresses of this group's servers, sent with Join.
+	GroupServers []string
+	// ShardTransport fetches and deletes shards on other groups; required with a Controller.
+	ShardTransport ShardTransport
+
+	unsafeLocalReads    bool
+	dropMovedDuplicates bool
 }
 
 type Server struct {
@@ -40,8 +51,11 @@ type Server struct {
 	persister raft.Persister
 	options   ServerOptions
 
-	lastSequence      map[uint64]uint64
 	sizeAfterSnapshot int
+
+	stateMu         sync.RWMutex
+	state           groupState
+	shardsInstalled atomic.Int64
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
@@ -49,12 +63,15 @@ type Server struct {
 
 func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, persister raft.Persister, options ServerOptions) *Server {
 	server := &Server{
-		node:         node,
-		store:        store,
-		persister:    persister,
-		options:      options,
-		lastSequence: map[uint64]uint64{},
-		waiters:      map[int]chan applyResult{},
+		node:      node,
+		store:     store,
+		persister: persister,
+		options:   options,
+		state:     newStandaloneState(),
+		waiters:   map[int]chan applyResult{},
+	}
+	if options.Controller != nil {
+		server.state = newGroupState()
 	}
 	go func() {
 		for message := range applyCh {
@@ -87,10 +104,20 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationPut && len(command.Key) == 0 {
 		return nil, kv.ErrEmptyKey
 	}
+	shard := shardctrl.ShardOf(command.Key)
 	if server.options.unsafeLocalReads && command.Operation == OperationGet {
-		return server.store.Get(command.Key)
+		return server.store.Get(storageKey(shard, command.Key, 0))
+	}
+	if server.IsLeader() && !server.serves(shard) {
+		return nil, ErrWrongGroup
 	}
 	return server.submit(ctx, command)
+}
+
+func (server *Server) serves(shard int) bool {
+	server.stateMu.RLock()
+	defer server.stateMu.RUnlock()
+	return server.state.serves(shard)
 }
 
 func (server *Server) submit(ctx context.Context, command Command) ([]byte, error) {
@@ -146,16 +173,14 @@ func (server *Server) wakeWaiter(index int, result applyResult) {
 	waiter <- result
 }
 
-func (server *Server) isDuplicate(command Command) bool {
-	return command.ClientID != 0 && command.Operation != OperationGet && command.Sequence <= server.lastSequence[command.ClientID]
-}
-
 func (server *Server) installSnapshot(message raft.ApplyMsg) {
-	lastSequence, err := restoreSnapshot(server.store, message.Snapshot)
+	server.stateMu.Lock()
+	defer server.stateMu.Unlock()
+	state, err := restoreSnapshot(server.store, message.Snapshot)
 	if err != nil {
 		panic(err)
 	}
-	server.lastSequence = lastSequence
+	server.state = state
 	server.sizeAfterSnapshot = server.persister.StateSize()
 }
 
@@ -167,7 +192,7 @@ func (server *Server) snapshotIfNeeded(index int) {
 	if !snapshotDue(server.persister.StateSize(), server.sizeAfterSnapshot, server.options.MaxRaftStateBytes) {
 		return
 	}
-	data, err := encodeSnapshot(server.store, server.lastSequence)
+	data, err := encodeSnapshot(server.store, server.state)
 	if err != nil {
 		panic(err)
 	}
@@ -190,24 +215,9 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 		return
 	}
 
-	result := applyResult{requestID: command.RequestID}
-	duplicate := server.isDuplicate(command)
-	if !duplicate && command.ClientID != 0 && command.Operation != OperationGet {
-		server.lastSequence[command.ClientID] = command.Sequence
-	}
-
-	switch command.Operation {
-	case OperationGet:
-		result.value, result.err = server.store.Get(command.Key)
-	case OperationPut:
-		if !duplicate {
-			result.err = server.store.Put(command.Key, command.Value)
-		}
-	case OperationDelete:
-		if !duplicate {
-			result.err = server.store.Delete(command.Key)
-		}
-	}
+	server.stateMu.Lock()
+	result := server.applyCommand(command)
+	server.stateMu.Unlock()
 	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
 }

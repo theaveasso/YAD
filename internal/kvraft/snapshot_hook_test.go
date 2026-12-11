@@ -65,7 +65,7 @@ func TestExtraMetricsAppended(t *testing.T) {
 func TestCheckSnapshot(t *testing.T) {
 	store := memstore.New()
 	store.Put([]byte("k"), []byte("v"))
-	data, err := encodeSnapshot(store, map[uint64]uint64{7: 3})
+	data, err := encodeSnapshot(store, stateWithClient(7, 3))
 	if err != nil {
 		t.Fatal(err)
 	}
