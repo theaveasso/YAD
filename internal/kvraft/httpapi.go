@@ -1,7 +1,7 @@
 package kvraft
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,38 +12,6 @@ import (
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/metrics"
 )
-
-const (
-	LeaderHeader    = "X-Leader-HTTP"
-	ForwardedHeader = "X-YAD-Forwarded"
-)
-
-var forwardClient = &http.Client{Timeout: 5 * time.Second}
-
-func forwardToLeader(response http.ResponseWriter, request *http.Request, body []byte, leaderAddress string) bool {
-	if request.Header.Get(ForwardedHeader) != "" {
-		return false
-	}
-
-	forwarded, err := http.NewRequestWithContext(request.Context(), request.Method, "http://"+leaderAddress+request.URL.RequestURI(), bytes.NewReader(body))
-	if err != nil {
-		return false
-	}
-	forwarded.Header.Set(ClientIDHeader, request.Header.Get(ClientIDHeader))
-	forwarded.Header.Set(SequenceHeader, request.Header.Get(SequenceHeader))
-	forwarded.Header.Set(ForwardedHeader, "1")
-
-	answer, err := forwardClient.Do(forwarded)
-	if err != nil {
-		http.Error(response, err.Error(), http.StatusServiceUnavailable)
-		return true
-	}
-	defer answer.Body.Close()
-
-	response.WriteHeader(answer.StatusCode)
-	io.Copy(response, answer.Body)
-	return true
-}
 
 type Status struct {
 	ID       int  `json:"id"`
@@ -75,7 +43,10 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	for _, operation := range operationNames {
 		latencies[operation] = metrics.NewLatencyHistogram(latencyBoundsSeconds...)
 	}
-	record := func(operation string, started time.Time, outcome string) {
+	record := func(request *http.Request, operation string, started time.Time, outcome string) {
+		if request.Header.Get(ForwardedHeader) != "" {
+			return
+		}
 		latencies[operation].Observe(time.Since(started))
 		requestCounts.Add(`operation="` + operation + `",outcome="` + outcome + `"`)
 	}
@@ -85,8 +56,10 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		case errors.Is(err, ErrNotLeader):
 			leaderID := server.node.LeaderID()
 			address, known := peerHTTP[leaderID]
-			if known && leaderID != id && forwardToLeader(response, request, body, address) {
-				return "forwarded"
+			if known && leaderID != id {
+				if outcome, handled := forwardToLeader(response, request, body, address); handled {
+					return outcome
+				}
 			}
 			if known {
 				response.Header().Set(LeaderHeader, address)
@@ -99,6 +72,9 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		case errors.Is(err, kv.ErrEmptyKey):
 			http.Error(response, err.Error(), http.StatusBadRequest)
 			return "bad_request"
+		case errors.Is(err, context.Canceled):
+			http.Error(response, err.Error(), statusClientClosedRequest)
+			return "cancelled"
 		case errors.Is(err, ErrTimeout):
 			http.Error(response, err.Error(), http.StatusServiceUnavailable)
 			return "timeout"
@@ -112,36 +88,37 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		started := time.Now()
 		value, err := server.Execute(request.Context(), commandFromRequest(request, OperationGet, nil))
 		if err != nil {
-			record(OperationGet, started, writeError(response, request, nil, err))
+			record(request, OperationGet, started, writeError(response, request, nil, err))
 			return
 		}
 		response.Write(value)
-		record(OperationGet, started, "ok")
+		record(request, OperationGet, started, "ok")
 	})
 
 	mux.HandleFunc("PUT /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
+		started := time.Now()
 		value, err := io.ReadAll(request.Body)
 		if err != nil {
 			http.Error(response, err.Error(), http.StatusBadRequest)
+			record(request, OperationPut, started, "bad_request")
 			return
 		}
-		started := time.Now()
 		if _, err := server.Execute(request.Context(), commandFromRequest(request, OperationPut, value)); err != nil {
-			record(OperationPut, started, writeError(response, request, value, err))
+			record(request, OperationPut, started, writeError(response, request, value, err))
 			return
 		}
 		response.WriteHeader(http.StatusNoContent)
-		record(OperationPut, started, "ok")
+		record(request, OperationPut, started, "ok")
 	})
 
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
 		started := time.Now()
 		if _, err := server.Execute(request.Context(), commandFromRequest(request, OperationDelete, nil)); err != nil {
-			record(OperationDelete, started, writeError(response, request, nil, err))
+			record(request, OperationDelete, started, writeError(response, request, nil, err))
 			return
 		}
 		response.WriteHeader(http.StatusNoContent)
-		record(OperationDelete, started, "ok")
+		record(request, OperationDelete, started, "ok")
 	})
 
 	mux.HandleFunc("GET /status", func(response http.ResponseWriter, request *http.Request) {

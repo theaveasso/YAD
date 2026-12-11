@@ -11,7 +11,8 @@ import (
 
 type httpCluster struct {
 	*testCluster
-	urls []string
+	urls     []string
+	handlers []http.Handler
 }
 
 func newHTTPCluster(t *testing.T) *httpCluster {
@@ -24,7 +25,9 @@ func newHTTPCluster(t *testing.T) *httpCluster {
 		peerHTTP[id] = unstarted[id].Listener.Addr().String()
 	}
 	for _, id := range cluster.peers {
-		unstarted[id].Config.Handler = NewHTTPHandler(cluster.currentServers()[id], id, peerHTTP)
+		handler := NewHTTPHandler(cluster.currentServers()[id], id, peerHTTP)
+		cluster.handlers = append(cluster.handlers, handler)
+		unstarted[id].Config.Handler = handler
 		unstarted[id].Start()
 		t.Cleanup(unstarted[id].Close)
 		cluster.urls = append(cluster.urls, unstarted[id].URL)
@@ -37,18 +40,22 @@ func (cluster *httpCluster) leaderURL() string {
 }
 
 func (cluster *httpCluster) followerURL() string {
+	return cluster.urls[cluster.followerID()]
+}
+
+func (cluster *httpCluster) followerID() int {
 	cluster.t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		leaderID := cluster.leader()
 		followerID := (leaderID + 1) % len(cluster.urls)
 		if cluster.currentServers()[followerID].node.LeaderID() == leaderID {
-			return cluster.urls[followerID]
+			return followerID
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	cluster.t.Fatal("no follower learned who the leader is within 3s")
-	return ""
+	return 0
 }
 
 func send(t *testing.T, method, url, body string, headers map[string]string) (int, string, http.Header) {
