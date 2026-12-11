@@ -265,7 +265,7 @@ start on an M7 Raft snapshot (`ErrStorageFormat`) instead of misreading it.
 
 Every committed write (a plain put or delete, or a whole transaction) is also an
 **event** in its shard's change feed. An event's **position** is its commit
-timestamp, so a shard's feed is numbered 1, 2, 3, … with no gaps, and it moves
+timestamp, so a shard's feed is numbered 1, 2, 3, â€¦ with no gaps, and it moves
 with the shard. A consumer keeps one position per shard and asks for what came
 after it; after a disconnect it asks again from the same position and gets every
 event once.
@@ -279,7 +279,7 @@ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo cdc              
 
 | HTTP | What it does |
 |---|---|
-| `GET /changes/S?after=P&limit=N&wait=MS&consumer=NAME` | events of shard S after position P, waiting up to 1 s for the first one: `{"shard","events":[{"ts","txn","writes":[{"key","value","delete"}]}],"clock","floor"}`; **410** if P is older than the feed keeps |
+| `GET /changes/S?after=P&limit=N&wait=MS&consumer=NAME` | events of shard S after position P, waiting up to 1 s for the first one: `{"shard","events":[{"ts","txn","writes":[{"key","value","delete"}]}],"clock","floor"}` (a key or value that isn't UTF-8 comes base64, with `"base64":true`); **410** if P is older than the feed keeps |
 | `GET /changes/S/snapshot?at=T&after=KEY&limit=N` | the shard's keys as they were at position T (default: now), paged by key; 410 if T is older than the version watermark |
 
 The feed keeps events for at least 2 minutes (`ChangeRetention`), and never trims

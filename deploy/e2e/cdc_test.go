@@ -188,6 +188,9 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 	tag := "{cdc-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "}"
 	shard := shardctrl.ShardOf([]byte(tag))
 	config := latestConfig(t)
+	for deadline := time.Now().Add(time.Minute); len(config.Groups) < 2 && time.Now().Before(deadline); config = latestConfig(t) {
+		time.Sleep(time.Second)
+	}
 	owner := config.Shards[shard]
 	target := 0
 	for _, group := range config.GroupIDs() {

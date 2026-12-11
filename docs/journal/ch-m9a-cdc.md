@@ -27,14 +27,12 @@ recount from a snapshot at 418:  new 1  paid 2  shipped 8  -> match
 
 ![A consumer builds a count of orders per status from the change stream](../images/cdc-orders.svg)
 
-On the kind cluster, from `make down` (37 s) + `make up` (5 min 36 s, two groups + controller) on the final code, the whole e2e suite passed (9 of 9, 416 s), the new test included:
+On the kind cluster, from `make down` (37 s) + `make up` (5 min 36 s, two groups + controller), the whole e2e suite passed (9 of 9, 416 s). After the review fixes (base64 for binary keys, the slow consumer's drain) a rolling `make up` put the final server code on that cluster and the whole suite ran again: 8 of 9 passed, and the new test failed before doing anything because it read the shard config while the controller pods were still restarting (fixed: it waits for a config with two groups); run alone again, it passed:
 
 | Test | Result |
 |---|---|
-| `TestE2EChangeFeedSurvivesLeaderKillAndMove`: 3 writers (puts, deletes, two-key transactions) on a `{cdc-…}` shard through `127.0.0.1:8080` for 45 s; a live consumer and a slow one (30 ms per event), both started from a snapshot; the owner's leader pod deleted at +10 s, the shard moved to the other group at +20 s and back at +32 s | shard 8 on group 1: 2022 acknowledged writes; leader `yad-g1-0` deleted (term 1 → 2) with the live consumer at 468; slow consumer at 658 when the shard moved; both caught up at **1939** and applied **1939 events each, every one "previous + 1"**; both views equal to a snapshot at 1939 and to plain `GET`s; Prometheus: up to 4118 events sent per minute, the slow consumer's lag up to 364 events |
-| Every M4–M8 e2e test, now with the feed in every snapshot and shard move | chaos: 2804 operations, checker `ok`; wiped node restored from S3 at index 4262, caught up in 7 s; add-group: 3046 operations, checker `ok`, settled 31 s after `make add-group`; bank: 355 commits, 202 audits all 800 |
-
-An earlier from-zero run (one change before the final code: the lag metric) also passed the new test (1087 events, shard 11, leader of group 2 deleted).
+| `TestE2EChangeFeedSurvivesLeaderKillAndMove`: 3 writers (puts, deletes, two-key transactions) on a `{cdc-…}` shard through `127.0.0.1:8080` for 45 s; a live consumer and a slow one (30 ms per event while the writers run), both started from a snapshot; the owner's leader pod deleted at +10 s, the shard moved to another group at +20 s and back at +32 s | from-zero run: shard 8 on group 1, 2022 acknowledged writes, leader `yad-g1-0` deleted (term 1 → 2); both consumers caught up at **1939** and applied **1939 events each, every one "previous + 1"**, both views equal to a snapshot at 1939 and to plain `GET`s; Prometheus: up to 4118 events sent per minute, slow consumer lag up to 364. Final code: shard 6 on group 1, 1071 acknowledged writes, `yad-g1-1` deleted (term 11 → 12), slow consumer at 965 with the shard clock at about 968 when it moved; both consumers (started from a snapshot at 528) applied 1030 events each and ended equal to the database at 1558 |
+| Every M4–M8 e2e test, now with the feed in every snapshot and shard move (final code) | chaos: 2823 operations, checker `ok`; wiped node restored from S3 at index 6965, caught up in 7 s; add-group (3 → 4 groups): 3649 operations, checker `ok`, settled 32 s after `make add-group`; bank: 399 commits, 216 audits all 800 |
 
 - In-process, on the M3 unreliable transport, with replicas crashed and partitioned, the `{cdc}` shard's **leader** crashed every 0.7 s and the shard **moved between groups twice**: 192 acknowledged writes, 154 events in the `{cdc}` shard, 6 leader kills, 2 moves, 17 nemesis events (four `-race` runs: 56–154 events, 6–8 kills, 0 problems). Every consumer (one live, one deliberately slow, one that started from position 0 after everything) ended with exactly the database's keys at its position, and every event it got was "previous + 1". With the feed dropped on a shard move (a test-only bug), the same test fails: `the change feed is missing an event it should hold`.
 - `go test -race -short ./...`: 29 new tests; the kvraft package takes 123 s under `-race` (was 88 s).
@@ -262,10 +260,11 @@ Like I'm five: the shop's manager wants a board that says "12 orders new, 3 paid
 | `TestChangesSnapshotAtTimestamp` | paged keys at T see the old values after newer writes; 410 below the watermark |
 | `TestConsumerRebuildsTheStateFromTheFeed` | 12 consumers (one per shard) rebuild the database through HTTP: 31 events, 0 resyncs |
 | `TestConsumerResyncsAfterTrim` | a consumer at position 0 after trimming gets 410, resyncs, and ends equal |
-| `TestChangeFeedUnderFaults` / `TestChangeFeedCatchesALostMove` | below |
+| `TestChangeFeedUnderFaults` / `TestChangeFeedCatchesALostMove` | below (also run once by hand with a 1 s feed retention: 12 resyncs under faults, 0 problems) |
+| `TestBinaryKeysAndValuesSurviveTheFeedAndASnapshot` | non-UTF-8 keys and values come back byte for byte, through a snapshot paged one key at a time |
 | `TestE2EChangeFeedSurvivesLeaderKillAndMove` | the same against the kind cluster |
 
-**Under faults** (`cdc_faults_test.go`): two groups on the M3 unreliable transport, the M7 nemesis crashing and partitioning replicas, a killer crashing the `{cdc}` shard's leader every 0.7 s, and the controller moving that shard to the other group twice. Three writers do puts, deletes and two-key transactions on `{cdc}` keys and plain puts all over the key space. Three consumers: a live one on all 12 shards, a slow one (40 ms per event) on the `{cdc}` shard, so it is behind when the shard moves, and a late one that starts from position 0 after everything. After the writers stop, each consumer must be at the shard's clock, hold exactly the keys of a snapshot at that position and the values plain `GET`s return, and every event it applied must have been position + 1.
+**Under faults** (`cdc_faults_test.go`): two groups on the M3 unreliable transport, the M7 nemesis crashing and partitioning replicas, a killer crashing the `{cdc}` shard's leader every 0.7 s, and the controller moving that shard to the other group twice. Three writers do puts, deletes and two-key transactions on `{cdc}` keys and plain puts all over the key space. Three consumers: a live one on all 12 shards, a slow one (40 ms per event while the writers run) on the `{cdc}` shard, usually a few events behind when the shard moves (logged: e.g. 3 and 4, 10 and 7 events; once 0 and 0), and a late one that starts from position 0 after everything. After the writers stop, each consumer must be at the shard's clock, hold exactly the keys of a snapshot at that position and the values plain `GET`s return, and every event it applied must have been position + 1.
 
 ## What went wrong on the way
 
@@ -273,8 +272,9 @@ Like I'm five: the shop's manager wants a board that says "12 orders new, 3 paid
 |---|---|---|
 | The fault test failed once: "slow consumer at 112, late consumer at 113" | After the writers stopped, a write that had **timed out** for its client was still committed later (a new leader commits its predecessor's entries), so the clock moved after "the end" | After the writers stop, one barrier write per shard through the current owner: once it is applied, nothing older can still arrive. Then wait for the consumers |
 | The negative control took 69 s | After the first consumer stopped on the hole, the test still waited 20 s for each consumer to catch up | Once a problem is recorded, the remaining waits are 1 s |
-| Python edits turned files into CRLF | Windows text mode | `gofmt -l` caught it; files rewritten with `\n` |
 | The e2e test said the slow consumer's lag was always 0 | The lag was computed **after** the read (clock − last event returned), and one read returns up to 1000 events, so a consumer was "caught up" the moment it asked, however slowly it then applied them | The lag is now clock − the position the consumer **asked from**; the final run showed up to 364 events |
+| Review: a binary key would have been silently mangled, and could make a resync skip keys | JSON strings turn bytes that aren't UTF-8 into U+FFFD, including the snapshot's "next key" cursor, which then sorted after the real key | Such keys and values travel base64 with a flag, and the cursor is always base64 (`TestBinaryKeysAndValuesSurviveTheFeedAndASnapshot` failed before) |
+| Review: the slow consumers' final drain depended on throughput | 30–40 ms per event after the writers stopped: twice the events and the 60 s catch-up would fail for no real reason | The slow consumer runs at full speed once the writers stop; the lag only matters during the moves, and the test now logs it there |
 | A design trap avoided: letting an M8 snapshot load | Gob would decode it happily: a clock of, say, 40 and no feed entries, so a consumer from 0 would get nothing for 1–40 and no error | Snapshot format 9; an M8 snapshot is refused (`TestSnapshotRefusesFormat8`) |
 
 ---
@@ -285,7 +285,7 @@ Like I'm five: the shop's manager wants a board that says "12 orders new, 3 paid
 - **Retention is 2 minutes** (`ChangeRetention`). A consumer away longer resyncs from a snapshot. Every write is stored twice for 2 minutes (version + event), and the feed rides along in Raft snapshots, S3 and shard moves.
 - **Long-poll, not push**: about one request per second per idle shard per consumer.
 - **Reads go to the leader** (like snapshot reads). A deposed leader still in a partition answers a correct but stale prefix until it learns it lost; follower reads are M9b.
-- **JSON with text keys and values.** Bytes that aren't UTF-8 come out as U+FFFD; plain `PUT`/`GET` still take any bytes.
+- **JSON on the wire.** A key or value that isn't UTF-8 text travels base64 with `"base64":true` (the Go client decodes it), so binary keys survive; the snapshot cursor `next` is always base64.
 - **The consumer keeps its own position.** No consumer groups or server-side offsets (Kafka has both); `consumer=NAME` is only for the lag metric, which each pod forgets 60 s after the consumer's last read there.
 - **No upgrade in place from M8**: an M8 snapshot has a clock but no feed, so a consumer at 0 would silently miss everything before it. Format 9 refuses it: `make down && make up`.
 - **Next (M9b): follower reads with leader leases.**
