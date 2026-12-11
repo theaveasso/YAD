@@ -196,7 +196,7 @@ func runNemesisWorkload(t *testing.T, options ServerOptions, readAnyReplica bool
 
 func nemesisDuration() time.Duration {
 	if testing.Short() {
-		return 2 * time.Second
+		return 4 * time.Second
 	}
 	return 10 * time.Second
 }
