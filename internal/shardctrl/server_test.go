@@ -19,6 +19,7 @@ type controllerCluster struct {
 	persisters []*raft.MemoryPersister
 	handlers   []*swappableHandler
 	peerHTTP   map[int]string
+	onConfig   func(id int) func(Config)
 }
 
 type swappableHandler struct {
@@ -35,8 +36,14 @@ func (swappable *swappableHandler) ServeHTTP(response http.ResponseWriter, reque
 
 func newControllerCluster(t *testing.T) *controllerCluster {
 	t.Helper()
-	peers := []int{0, 1, 2}
 	cluster := &controllerCluster{network: raft.NewNetwork(), peerHTTP: map[int]string{}}
+	newControllerClusterSeeded(t, cluster, nil)
+	return cluster
+}
+
+func newControllerClusterSeeded(t *testing.T, cluster *controllerCluster, seed func(*raft.MemoryPersister)) {
+	t.Helper()
+	peers := []int{0, 1, 2}
 	for _, id := range peers {
 		handler := &swappableHandler{current: http.NotFoundHandler()}
 		listener := httptest.NewServer(handler)
@@ -44,7 +51,11 @@ func newControllerCluster(t *testing.T) *controllerCluster {
 		cluster.handlers = append(cluster.handlers, handler)
 		cluster.peerHTTP[id] = listener.Listener.Addr().String()
 		cluster.addresses = append(cluster.addresses, cluster.peerHTTP[id])
-		cluster.persisters = append(cluster.persisters, raft.NewMemoryPersister())
+		persister := raft.NewMemoryPersister()
+		if seed != nil {
+			seed(persister)
+		}
+		cluster.persisters = append(cluster.persisters, persister)
 		cluster.nodes = append(cluster.nodes, nil)
 		cluster.servers = append(cluster.servers, nil)
 	}
@@ -56,7 +67,6 @@ func newControllerCluster(t *testing.T) *controllerCluster {
 			node.Stop()
 		}
 	})
-	return cluster
 }
 
 func (cluster *controllerCluster) start(t *testing.T, id int) {
@@ -66,7 +76,11 @@ func (cluster *controllerCluster) start(t *testing.T, id int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := NewServer(node, applyCh)
+	var options ServerOptions
+	if cluster.onConfig != nil {
+		options.OnConfig = cluster.onConfig(id)
+	}
+	server := NewServerWith(node, applyCh, options)
 	cluster.network.Register(id, node)
 	cluster.nodes[id], cluster.servers[id] = node, server
 	cluster.handlers[id].mu.Lock()

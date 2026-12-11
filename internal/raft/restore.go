@@ -6,8 +6,17 @@ import (
 	"errors"
 )
 
-// SeedFromSnapshot writes a restored node's starting state into an empty persister.
+// SeedFromSnapshot writes a restored node's starting state into an empty persister; the node waits for a leader before it votes.
 func SeedFromSnapshot(persister Persister, index, term int, data []byte) error {
+	return seedSnapshot(persister, index, term, data, true)
+}
+
+// SeedForFullRestore seeds an empty persister that votes at once: only for a node whose every peer starts from the same snapshot.
+func SeedForFullRestore(persister Persister, index, term int, data []byte) error {
+	return seedSnapshot(persister, index, term, data, false)
+}
+
+func seedSnapshot(persister Persister, index, term int, data []byte, waiting bool) error {
 	if index < 1 || term < 1 {
 		return errors.New("raft: snapshot index and term must be at least 1")
 	}
@@ -17,7 +26,7 @@ func SeedFromSnapshot(persister Persister, index, term int, data []byte) error {
 		Log:              []LogEntry{{Term: term}},
 		SnapshotIndex:    index,
 		SnapshotTerm:     term,
-		WaitingForLeader: true,
+		WaitingForLeader: waiting,
 	}
 	return seedEmptyPersister(persister, seeded, data)
 }

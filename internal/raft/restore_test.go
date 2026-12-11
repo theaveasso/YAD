@@ -186,3 +186,21 @@ func TestRestoredNodeDoesNotElectWithoutCommittedEntry(t *testing.T) {
 func (transport *recordingTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
 	return ReadIndexReply{}, errUnreachable
 }
+
+func TestSeedForFullRestoreVotesAtOnce(t *testing.T) {
+	persister := NewMemoryPersister()
+	if err := SeedForFullRestore(persister, 5, 2, []byte("state-up-to-5")); err != nil {
+		t.Fatal(err)
+	}
+	node := mustNode(NewNode(DefaultConfig(0, threePeers), nil, persister, nil))
+	if node.waitingForLeader || node.snapshotIndex != 5 || node.commitIndex != 5 || node.currentTerm != 2 {
+		t.Fatalf("waiting=%v snapshotIndex=%d commitIndex=%d term=%d, want false, 5, 5, 2", node.waitingForLeader, node.snapshotIndex, node.commitIndex, node.currentTerm)
+	}
+	node.lastLeaderContact = time.Time{}
+	if reply := node.HandleRequestVote(requestVote(3, 1, 5, 2)); !reply.VoteGranted {
+		t.Fatal("a node seeded for a full restore refused a vote for an equally up-to-date candidate")
+	}
+	if err := SeedForFullRestore(persister, 5, 2, []byte("x")); err == nil {
+		t.Fatal("SeedForFullRestore overwrote existing Raft state")
+	}
+}

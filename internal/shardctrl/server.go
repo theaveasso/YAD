@@ -44,9 +44,16 @@ type applyResult struct {
 	err       error
 }
 
+// ServerOptions are optional hooks of a controller replica.
+type ServerOptions struct {
+	// OnConfig is called on the apply goroutine with each new config this replica applies; it must not block.
+	OnConfig func(Config)
+}
+
 // Server is one replica of the shard controller: a Raft node whose state machine is Configs.
 type Server struct {
-	node *raft.Node
+	node    *raft.Node
+	options ServerOptions
 
 	mu             sync.Mutex
 	configs        *Configs
@@ -57,7 +64,12 @@ type Server struct {
 
 // NewServer applies committed commands from applyCh to a fresh Configs.
 func NewServer(node *raft.Node, applyCh <-chan raft.ApplyMsg) *Server {
-	server := &Server{node: node, configs: NewConfigs(), waiters: map[int]chan applyResult{}, appliedChanged: make(chan struct{})}
+	return NewServerWith(node, applyCh, ServerOptions{})
+}
+
+// NewServerWith is NewServer with hooks.
+func NewServerWith(node *raft.Node, applyCh <-chan raft.ApplyMsg, options ServerOptions) *Server {
+	server := &Server{node: node, options: options, configs: NewConfigs(), waiters: map[int]chan applyResult{}, appliedChanged: make(chan struct{})}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
@@ -182,15 +194,32 @@ func (server *Server) forgetWaiter(index int, waiter chan applyResult) {
 	}
 }
 
+func (server *Server) installHistory(message raft.ApplyMsg) {
+	history, err := DecodeHistory(message.Snapshot)
+	if err != nil {
+		panic(err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.configs = &Configs{history: history}
+	server.markApplied(message.SnapshotIndex)
+}
+
+func (server *Server) markApplied(index int) {
+	server.appliedIndex = index
+	close(server.appliedChanged)
+	server.appliedChanged = make(chan struct{})
+}
+
 func (server *Server) apply(message raft.ApplyMsg) {
 	if message.SnapshotValid {
+		server.installHistory(message)
 		return
 	}
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	server.appliedIndex = message.Index
-	close(server.appliedChanged)
-	server.appliedChanged = make(chan struct{})
+	server.markApplied(message.Index)
+	newestBefore := len(server.configs.history)
 
 	var applied command
 	if err := gob.NewDecoder(bytes.NewReader(message.Command)).Decode(&applied); err != nil {
@@ -204,6 +233,9 @@ func (server *Server) apply(message raft.ApplyMsg) {
 		result.err = server.configs.Leave(applied.GroupIDs)
 	case operationMove:
 		result.err = server.configs.Move(applied.Shard, applied.GroupID)
+	}
+	if server.options.OnConfig != nil && len(server.configs.history) > newestBefore {
+		server.options.OnConfig(server.configs.Latest())
 	}
 	if waiter, found := server.waiters[message.Index]; found {
 		delete(server.waiters, message.Index)

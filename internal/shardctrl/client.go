@@ -54,6 +54,23 @@ func (client *Client) Query(ctx context.Context, num int) (Config, error) {
 	return Config{}, fmt.Errorf("%w: %d", ErrNoConfig, num)
 }
 
+// History returns every config from 0 to the newest, read after Latest so it includes every config a group could have reached by then.
+func (client *Client) History(ctx context.Context) ([]Config, error) {
+	latest, err := client.Latest(ctx)
+	if err != nil {
+		return nil, err
+	}
+	history := make([]Config, 0, latest.Num+1)
+	for num := range latest.Num {
+		config, err := client.Query(ctx, num)
+		if err != nil {
+			return nil, err
+		}
+		history = append(history, config)
+	}
+	return append(history, latest), nil
+}
+
 const latestReplicaTimeout = 500 * time.Millisecond
 
 // Latest returns the highest config among a majority of replicas that includes the last known leader.
