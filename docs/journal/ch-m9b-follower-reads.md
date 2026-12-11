@@ -9,14 +9,14 @@
 | `read=` | Who answers | Cost per read | Served in (kind, idle) | Served in (kind, one writer on the key) | Assumes |
 |---|---|---|---|---|---|
 | `log` | the owner's leader | one log entry: a majority round trip, a disk write (fsync) on each replica, and the next apply tick | 38 ms | 48 ms | nothing |
-| `readindex` | the owner's leader | one heartbeat round to a majority | 0.14 ms | 13 ms | nothing |
-| `lease` (default) | the owner's leader | nothing: it answers from memory | 0.014 ms | 0.43 ms | clocks drift less than 50 ms per 150 ms |
+| `readindex` (default) | the owner's leader | one heartbeat round to a majority | 0.14 ms | 13 ms | nothing |
+| `lease` (opt-in) | the owner's leader | nothing: it answers from memory | 0.014 ms | 0.43 ms | the leader's clock never runs more than 50 ms per 150 ms slower than a follower's, and never stops |
 | `follower` | any replica of the owning group | a request to the leader (which does a heartbeat round) | — | 13 ms | nothing |
 
 (Mean time the serving pod spent on a read, from `yad_read_duration_seconds`, 300 sequential reads of one key per path. Seen from the client through `127.0.0.1:8080` the idle medians are 39.9 ms for `log` and 0.52–0.53 ms for the other three: on one machine the HTTP hop dominates. Idle `follower` reads all landed on the leader, which counts them as `readindex`.)
 
 - **Follower reads spread the load.** A `read=follower` request that lands on a replica of the owning group is answered there; one that lands elsewhere is forwarded round-robin over the group's three replicas, not to the leader. M8 snapshot reads and M9a feed reads can be served by followers too.
-- **The clock assumption is explicit, configurable and tested.** `--lease-reads=false` turns leases off; `--max-clock-drift` (default 50 ms) is the margin. A test freezes the leader's clock, cuts it off, lets the others elect a new leader and write, and shows the old leader serving the **old value** from its lease, while the same read through ReadIndex gets no answer at all.
+- **The clock assumption is explicit, opt-in and tested.** A GET without `read=` uses ReadIndex (`--default-read`); a lease is used only when the client asks for `read=lease`, and `--lease-reads=false` turns even that into ReadIndex. `--max-clock-drift` (default 50 ms) is the margin. A test freezes the leader's clock, cuts it off, lets the others elect a new leader and write, and shows the old leader serving the **old value** from its lease, while the same read through ReadIndex gets no answer at all.
 
 On the kind cluster, from `make down` (28 s) + `make up` (3 min 39 s, two groups + controller), the whole e2e suite passed (12 of 12, 397 s):
 
@@ -24,6 +24,7 @@ On the kind cluster, from `make down` (28 s) + `make up` (3 min 39 s, two groups
 |---|---|
 | `TestE2EReadsSpreadAcrossPodsUnderChaos`: 8 clients through `127.0.0.1:8080` for 45 s, two per read path, while Chaos Mesh partitions and slows pods and a leader pod is killed every 20 s | **3549 operations, checker `ok`**; 2 leader kills (`yad-g1-1`, `yad-g2-1`), 2 partitions; reads answered: log 401, readindex 468, lease 473, follower 429. **Every one of the 6 data pods served follower reads** (group 1: 59, 42, 12; group 2: 68, 10, 74), and only the leaders served the others |
 | `TestE2EReadLatencyByPath` | the table above |
+| After the fix pass (rolling `make up` with `--default-read=readindex`, four data groups by then) | reads under chaos: **5376 operations, checker `ok`**, 2 leader kills; reads answered log 570, readindex 719, lease 750, follower 610; every data pod of groups 1 to 3 served follower reads. Latency, served-side mean, idle: log 32 ms, readindex 0.15 ms, lease 0.018 ms, follower 0.29 ms; with a writer: 29, 8.6, 1.1 and 9.7 ms. Chaos 6466 operations `ok`; S3 restore at index 10687, caught up in 7 s; add-group (3 → 4 groups) 6520 operations `ok`, settled in 20 s; bank 736 commits; the change-feed test failed once on its first look at the controller right after the restart (it saw fewer than two groups for a minute) and passed on its own run |
 | Every M4–M9a e2e test | chaos: 4756 operations, checker `ok`, 3 leader kills; wiped node restored from S3 at index 5723, caught up in 7 s; add-group (2 → 3 groups) 4998 operations, checker `ok`, settled in 29 s; bank: 406 commits, 239 audits, total 800; change feed under a leader kill and a move: pass |
 
 - In-process, on the M3 unreliable transport (10% of messages dropped, delays up to 27 ms, 5% delayed up to 2 s) with replicas crashed and partitioned and leaders crashed on purpose, five clients picked a random read path for every get (follower reads on a random replica): **361 operations, 2 leader kills, reads served log 46 / readindex 40 / lease 37 / follower 31, checker `ok`**. The same test with followers that skip the ReadIndex step (a test-only bug) is caught as **illegal** on the first try.
@@ -48,34 +49,37 @@ Like I'm five: before answering, the teacher shouts "everyone who still thinks I
 ```go
 func (node *Node) leaderReadIndex(ctx context.Context) (int, error) {
 	node.mu.Lock()
-	if node.role != Leader {
-		node.mu.Unlock()
-		return 0, ErrNotLeader
-	}
-	if !node.committedInCurrentTerm() {
-		node.mu.Unlock()
-		return 0, ErrLeaderNotReady                     // a new leader may not know what its predecessor committed
-	}
-	index, term := node.commitIndex, node.currentTerm   // 1. note the commit index first
-	node.readRound++
-	round := node.readRound                             // 2. a new round number
+	...                                                     // not leader -> ErrNotLeader; nothing of this term committed -> ErrLeaderNotReady
+	index, term := node.commitIndex, node.currentTerm       // 1. note the commit index first
+	round := node.readRound + 1                             // 2. we need a round that STARTS after this call
 	node.mu.Unlock()
 
-	node.sendHeartbeats()                               // 3. one heartbeat to everyone
 	for {
 		node.mu.Lock()
 		if node.role != Leader || node.currentTerm != term {
 			node.mu.Unlock()
-			return 0, ErrNotLeader                      // stepped down meanwhile
+			return 0, ErrNotLeader                          // stepped down meanwhile
 		}
-		if node.roundAcked(round) {                     // 4. a majority answered a heartbeat sent in this round or later
+		if node.roundAcked(round) {                         // 4. a majority acked a heartbeat of this round or a later one
 			node.mu.Unlock()
 			return index, nil
 		}
-		...                                             // wait for the next ack (a channel closed on every ack), or the deadline
+		if node.readRound < round && !node.readRoundInFlight() {
+			node.readRound = round                          // 3. nobody started it yet: we do
+			node.readRoundStarted = node.now()
+			peers := node.otherPeers()
+			node.mu.Unlock()
+			for _, peerID := range peers {
+				go node.sendReadHeartbeat(peerID, round)    //    an EMPTY AppendEntries: no entries, never a snapshot
+			}
+			continue
+		}
+		...                                                 // wait for the next ack, at most one heartbeat interval, then look again
 	}
 }
 ```
+
+**Rounds are shared.** The first version sent its own replication round per call, and that round was the normal `replicateTo`, which carries the log tail and, to a lagging follower, a whole InstallSnapshot: 500 concurrent follower reads plus one lagging follower would have sent 500 snapshots. Now at most one read round is in flight. Calls that arrive while it is out need a round that starts after them, so they wait for it to finish (or to be given up after two heartbeat intervals), and then one of them starts the next round for all of them. Read rounds send empty heartbeats only; catching a lagging follower up stays the job of the normal heartbeat. `TestConcurrentReadIndexCallsShareRounds`: 200 concurrent calls against a leader with a lagging follower sent 200 AppendEntries and 200 InstallSnapshots before, and now a handful of AppendEntries and none.
 
 Then kvraft waits until **its own** applied index reaches `index` and reads its state. Three details matter:
 
@@ -135,7 +139,7 @@ func (node *Node) leaseExpiry() time.Time {
 1. The leader sends a heartbeat at T (its clock) and remembers T with the request. When the reply comes back (any reply in the same term: even a failed log match means "you are my leader"), `ackedSendTime[peer] = T`. Anchoring at the **send** time, not the reply time, matters: the follower's promise starts when it *received* the heartbeat, which is after T but maybe long before the reply arrives (`TestLeaseAnchorsAtSendTime`).
 2. The follower received it at r ≥ T and from then on keeps the **vote promise**: for `ElectionTimeoutMin` (150 ms) after hearing from a leader it grants no pre-vote and no vote, and doesn't even take the candidate's higher term.
 3. A new leader needs votes from a majority. Every majority shares at least one node with the majority that acked T, so no one can win before r + 150 ms ≥ T + 150 ms.
-4. The leader's lease ends at T + 150 ms − 50 ms. As long as the leader's 100 ms doesn't take longer in real time than the follower's 150 ms, the lease always ends first.
+4. The leader's lease ends at T + 150 ms − 50 ms on its own clock. As long as the leader's 100 ms doesn't take longer in real time than the follower's 150 ms (the leader's clock runs at most a third slower, and doesn't stop), the lease always ends first.
 
 Step 2 needed three fixes in M3's Raft, all in `node.go`:
 
@@ -173,7 +177,11 @@ Like I'm five: if the teacher's watch stops, she thinks it's still "second 10" o
 | 2 | frozen | `readindex` | `not the leader` after 1 s: the heartbeat round gets no answers, whatever the clock says |
 | 3 | honest | `lease` | `not the leader`: the lease ran out ~100 ms after the last ack, before the new leader was elected, so it fell back to ReadIndex, which failed |
 
-A frozen clock is the extreme of a clock that runs slow, and of a long process pause (a stopped VM, a GC pause, a laptop lid). DDIA's point is that these happen, and nothing in the process can notice from the inside. So leases are a trade: no round trip per read, in exchange for an assumption about time. On the kind cluster every pod shares one kernel clock; across machines, 50 ms per 150 ms (a third) is far more than real crystal drift, but it says nothing about a clock that stops while a VM is suspended. If that worries you, `--lease-reads=false`: `lease` reads then use ReadIndex.
+A frozen clock is the extreme of a clock that runs slow, and of a long process pause (a stopped VM, a GC pause, a laptop lid). DDIA's point is that these happen, and nothing in the process can notice from the inside. So leases are a trade: no round trip per read, in exchange for an assumption about time. On the kind cluster every pod shares one kernel clock; across machines, 50 ms per 150 ms (a third) is far more than real crystal drift, but it says nothing about a clock that stops while a VM is suspended.
+
+That is why the lease is **opt-in**. The first version made `lease` the default; the review overturned it. A lease that fails doesn't fail loudly: it returns stale data that looks exactly like good data, and the realistic trigger (a frozen VM) is the one the test above demonstrates. ReadIndex already costs 0.14 ms on an idle cluster, so the default is `readindex`, and a client that wants the lease's last fraction of a millisecond asks for it with `read=lease`.
+
+Note which direction is dangerous: a leader clock that runs **fast** only ends its lease early (a wasted ReadIndex round). The danger is a leader clock that runs **slower** than a follower's, so the leader's "100 ms" lasts longer in real time than the follower's 150 ms, or stops altogether. If that worries you, `--lease-reads=false`: `lease` reads then use ReadIndex.
 
 ## Metrics and dashboard
 
@@ -199,7 +207,12 @@ Panels: "Reads per second by path", "Read latency p99 by path", "Leader lease he
 | `TestReadMetricsAndBadReadMode` | the metrics; `read=sometimes` is 400 |
 | `TestLinearizableOnEveryReadPathUnderFaults` | above: every path mixed, nemesis + leader kills, checker ok |
 | `TestCheckerCatchesFollowerReadsWithoutReadIndex` | the negative control |
-| `TestLeaseReadIsStaleWhenTheClockLies` | the three arms above |
+| `TestLeaseReadIsStaleWhenTheClockLies` | the three arms above (the honest arm also checks the old leader no longer holds a lease when it is asked) |
+| `TestLeaseIsUnsafeWithoutTheVotePromise`, `TestVotePromiseKeepsOtherLeadersOutDuringTheLease` | lease negative control: without the promise a challenger is elected and commits while the old leader still holds its lease; with it, the challenger gets no votes |
+| `TestLeaderLosesItsLeaseWhenItStepsDownForAVote` | a leader that takes a higher term from a vote request no longer holds its old lease |
+| `TestConcurrentReadIndexCallsShareRounds` | 200 concurrent ReadIndex calls share a few empty rounds and send no snapshot |
+| `TestFollowerReadsDoNotMisleadTheRouterAboutTheLeader` | writes after follower reads still go straight to the leader |
+| `TestReadWithoutAModeUsesReadIndex`, `TestServerDefaultReadModeIsConfigurable` | no lease unless asked |
 | `TestShardedLinearizableUnderMigration` (M7) | its four clients now read through `log`, `readindex`, `lease` and `follower` while shards move under the nemesis |
 | `TestE2EReadsSpreadAcrossPodsUnderChaos`, `TestE2EReadLatencyByPath` | on the kind cluster |
 
@@ -211,16 +224,19 @@ Panels: "Reads per second by path", "Read latency p99 by path", "Leader lease he
 | A lease read was counted as `lease` when it had actually fallen back to ReadIndex | the path label came from the requested mode, not from what happened | the label comes from the branch that answered (`TestLeaseReadFallsBackToReadIndex` failed first) |
 | M5's `TestRestoredNodeWaitsUntilCaughtUp` failed: "a caught-up node refused a valid vote in a later term" | the test had just sent the node an AppendEntries; with the vote promise, refusing is now correct | the test lets the leader go quiet first (`lastLeaderContact` reset), which is what it meant |
 | Design trap: waiting on `node.Progress()` | Raft's `lastApplied` runs ahead of the state machine (and equals the snapshot index before the snapshot is installed) | kvraft's own applied index, moved under `stateMu` |
+| Review: a follower read made the router forget the leader | after a forwarded follower read, the router remembered the replica it picked round-robin as the group's "leader", so the next write went to a follower and bounced with 421 | follower reads never update the leader cache (`TestFollowerReadsDoNotMisleadTheRouterAboutTheLeader`: 6 bounced writes before, 0 after) |
+| Review: one replication round per ReadIndex call | each call ran the normal `replicateTo`, log tail and snapshots included | shared, empty read rounds (above) |
+| Review: the fault test couldn't see a broken lease | it counted the path the client asked for, not the one that answered; and the servers' own counts vanish when the nemesis crashes a server, so the first fix counted 0 lease reads out of 80 asked | it sums the lease reads of every server instance ever started (112 in a run) and fails on 0; and a lease negative control: `TestLeaseIsUnsafeWithoutTheVotePromise` drops the vote promise (test-only) and shows another leader committing a write while the old one still holds its lease, with honest clocks |
+| Review: `lease` was the default | a lease failure is silent | default `readindex`; `lease` is asked for (above) |
 | Design trap: the lease anchored at `lastReply` | that's the time the reply arrived (and `becomeLeader` pre-fills it with "now") | a separate `ackedSendTime` per peer, cleared at every election |
 
 ---
 
 ## Limits (on purpose), and what's next
 
-- **A lease is only as good as the clocks.** Go measures the lease with the monotonic clock, so a pause that the clock *sees* (GC, a slow scheduler) is harmless: the re-check after reading catches it. What the lease can't survive is a clock that runs slower than a follower's by more than the margin, or one that stops while the process is frozen (some VM suspends do this) — the frozen-clock test. Turn leases off where that matters.
+- **A lease is only as good as the clocks.** Go measures the lease with the monotonic clock, so a pause that the clock *sees* (GC, a slow scheduler) is harmless: the re-check after reading catches it. What the lease can't survive is a clock that runs slower than a follower's by more than the margin, or one that stops while the process is frozen (some VM suspends do this) — the frozen-clock test. That is why reads use ReadIndex unless the client asks for `read=lease`.
 - **No election no-op:** the first read after an election goes through the log.
-- **ReadIndex under writes costs ~13 ms**, not 0.14: the heartbeat round carries the pending entries, so the follower's ack waits for its fsync, and the read then waits for the 10 ms apply tick. etcd sends read heartbeats without entries and applies as soon as the commit index moves; YAD doesn't (yet). A lease read under the same writer took 0.43 ms.
-- **One heartbeat round per ReadIndex call**, no batching: under heavy read load, ReadIndex sends more heartbeats than it needs to (etcd batches concurrent reads into one round).
+- **ReadIndex under writes costs ~9–13 ms**, not 0.14. Read rounds now send empty heartbeats (fix pass), but the follower handles AppendEntries one at a time, so an empty heartbeat can queue behind a replication call that is fsyncing, and the read then waits for the 10 ms apply tick. etcd applies as soon as the commit index moves; YAD doesn't (yet). A lease read under the same writer took 0.43 ms.
 - **A follower read costs a request to the leader**: it spreads the reading (and the disk/CPU of answering) but not the leader's heartbeat round.
 - **Feed and snapshot reads on a lagging follower** return an older prefix; a consumer on a partitioned follower waits until the router gives up on it.
 - **Lease and ReadIndex are per group**; a read is one key in one shard. Transactions (M8) still begin and commit through the log.

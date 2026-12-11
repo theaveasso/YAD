@@ -306,8 +306,8 @@ linearizable as long as its assumption holds:
 | `read=` | Who answers | How it knows it is up to date | Assumes |
 |---|---|---|---|
 | `log` | the owner's leader | the read is a log entry, applied in order | nothing |
-| `readindex` | the owner's leader | it notes the commit index, then one heartbeat round to a majority confirms it still leads; it answers once it has applied that far | nothing |
-| `lease` (default) | the owner's leader | while a majority acked a heartbeat it sent less than 150 ms − 50 ms ago, no one else can be leader: it answers from its applied state; no lease → ReadIndex | clocks drift less than `--max-clock-drift` (50 ms) per election timeout |
+| `readindex` (default) | the owner's leader | it notes the commit index, then one heartbeat round to a majority confirms it still leads; it answers once it has applied that far | nothing |
+| `lease` (opt-in) | the owner's leader | while a majority acked a heartbeat it sent less than 150 ms − 50 ms ago, no one else can be leader: it answers from its applied state; no lease → ReadIndex | the leader's clock never runs slower than a follower's by more than `--max-clock-drift` (50 ms) per election timeout, and never stops (a suspended VM) |
 | `follower` | any replica of the owning group (forwarded round-robin) | it asks the leader for its ReadIndex, waits until it has applied that far, answers locally | nothing |
 
 ```sh
@@ -319,7 +319,9 @@ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo reads   # p50/p90
 replica of the owner answers at S at or below its applied clock (waiting up to
 1 s for it to get there). On the kind cluster a read took 38 ms to serve through the log, 0.14 ms with
 ReadIndex and 0.014 ms from a lease (idle; with a writer on the same key: 48,
-13 and 0.43 ms). `--lease-reads=false` turns leases off (chart value
+13 and 0.43 ms). A lease that fails gives silently stale data, so it is never the default:
+`--default-read` (chart `defaultRead`, default `readindex`) sets the path of a GET
+without `read=`. `--lease-reads=false` makes `read=lease` use ReadIndex (chart
 `leaseReads`); `--max-clock-drift` sets the margin (`maxClockDrift`). Metrics:
 `yad_reads_total{operation,path}` (counted where the read was served),
 `yad_read_duration_seconds{path}`, `yad_raft_lease_held`; dashboard panels "Reads
