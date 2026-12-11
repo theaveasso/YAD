@@ -47,6 +47,7 @@ spec:
             - --max-raft-state={{ int $.Values.maxRaftState }}
             - --lease-reads={{ $.Values.leaseReads }}
             - --max-clock-drift={{ $.Values.maxClockDrift }}
+            - --default-read={{ $.Values.defaultRead }}
             {{- if $.Values.s3.bucket }}
             - --s3-bucket={{ $.Values.s3.bucket }}
             - --s3-region={{ $.Values.s3.region }}

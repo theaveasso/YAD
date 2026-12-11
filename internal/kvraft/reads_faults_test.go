@@ -13,10 +13,12 @@ import (
 )
 
 type pathCounts struct {
-	served [4]atomic.Int64
+	served  [4]atomic.Int64
+	cluster atomic.Pointer[testCluster]
 }
 
 func (counts *pathCounts) mixedReads(cluster *testCluster, clerk *Clerk) func(key []byte) ([]byte, error) {
+	counts.cluster.Store(cluster)
 	return func(key []byte) ([]byte, error) {
 		choice := rand.IntN(len(readModes))
 		var value []byte
@@ -51,6 +53,17 @@ func TestLinearizableOnEveryReadPathUnderFaults(t *testing.T) {
 		len(history), len(events), leaderKills, counts.served[0].Load(), counts.served[1].Load(), counts.served[2].Load(), counts.served[3].Load(), result)
 	if result != linearizability.Ok {
 		t.Fatalf("history is %v; saved to %s", result, saveHistory(t, history, events))
+	}
+	servedFromLeases := int64(0)
+	cluster := counts.cluster.Load()
+	cluster.mu.Lock()
+	for _, server := range cluster.everStarted {
+		servedFromLeases += server.reads.count(OperationGet, pathLease)
+	}
+	cluster.mu.Unlock()
+	t.Logf("reads the servers answered from a lease: %d", servedFromLeases)
+	if servedFromLeases == 0 {
+		t.Fatal("no read was answered from a lease: the test cannot catch a broken lease")
 	}
 }
 
@@ -139,6 +152,9 @@ func readAfterTheLeaderIsCutOff(t *testing.T, mode string, clockLies bool) (stri
 	})
 	if err := majority.Put(key, []byte("new")); err != nil {
 		t.Fatal(err)
+	}
+	if !clockLies && oldLeader.node.HoldsLease() {
+		t.Fatal("with an honest clock the old leader still held its lease after a new leader committed a write")
 	}
 	value, err := readWith(oldLeader, mode, string(key))
 	t.Logf("%s read on the old leader (clock lies: %v): %q, %v; lease held: %v", mode, clockLies, value, err, oldLeader.node.HoldsLease())

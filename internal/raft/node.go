@@ -39,10 +39,11 @@ type Node struct {
 	matchIndex  map[int]int
 	lastReply   map[int]time.Time
 
-	ackedSendTime map[int]time.Time
-	ackedRound    map[int]uint64
-	readRound     uint64
-	readAcks      chan struct{}
+	ackedSendTime    map[int]time.Time
+	ackedRound       map[int]uint64
+	readRound        uint64
+	readRoundStarted time.Time
+	readAcks         chan struct{}
 
 	electionDeadline  time.Time
 	lastLeaderContact time.Time
@@ -82,7 +83,7 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 
 		ackedSendTime: map[int]time.Time{},
 		ackedRound:    map[int]uint64{},
-		stopCh:     make(chan struct{}),
+		stopCh:        make(chan struct{}),
 	}
 	state, err := persister.ReadState()
 	if err != nil {
@@ -345,7 +346,7 @@ func (node *Node) candidateLogUpToDate(args RequestVoteArgs) bool {
 }
 
 func (node *Node) heardFromLeaderRecently() bool {
-	return node.now().Sub(node.lastLeaderContact) < node.config.ElectionTimeoutMin
+	return !node.config.skipVotePromise && node.now().Sub(node.lastLeaderContact) < node.config.ElectionTimeoutMin
 }
 
 func (node *Node) grantPreVote(args RequestVoteArgs) bool {

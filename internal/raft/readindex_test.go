@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -107,5 +109,71 @@ func TestHeartbeatWithNothingNewWritesNothingToDisk(t *testing.T) {
 	node.HandleAppendEntries(AppendEntriesArgs{Term: 1, LeaderID: 1, PrevLogIndex: 1, PrevLogTerm: 1, Entries: []LogEntry{{Term: 1}}})
 	if persister.saves != before+1 {
 		t.Fatal("a new entry was not saved")
+	}
+}
+
+type tallyTransport struct {
+	mu        sync.Mutex
+	appends   map[int]int
+	snapshots int
+}
+
+func (transport *tallyTransport) RequestVote(ctx context.Context, peerID int, args RequestVoteArgs) (RequestVoteReply, error) {
+	return RequestVoteReply{}, errUnreachable
+}
+
+func (transport *tallyTransport) AppendEntries(ctx context.Context, peerID int, args AppendEntriesArgs) (AppendEntriesReply, error) {
+	transport.mu.Lock()
+	transport.appends[peerID]++
+	transport.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	return AppendEntriesReply{Term: args.Term, Success: true}, nil
+}
+
+func (transport *tallyTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
+	transport.mu.Lock()
+	transport.snapshots++
+	transport.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	return InstallSnapshotReply{Term: args.Term}, nil
+}
+
+func (transport *tallyTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	return ReadIndexReply{}, errUnreachable
+}
+
+func TestConcurrentReadIndexCallsShareRounds(t *testing.T) {
+	transport := &tallyTransport{appends: map[int]int{}}
+	node := leaderWithCommitted(NewMemoryPersister(), 5)
+	node.transport = transport
+	node.Snapshot(4, []byte("state-up-to-4"))
+	node.becomeLeader()
+	node.nextIndex[2] = 1
+
+	const callers = 200
+	var running sync.WaitGroup
+	failures := atomic.Int32{}
+	for range callers {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			if _, err := readIndexWithin(node, 2*time.Second); err != nil {
+				failures.Add(1)
+			}
+		}()
+	}
+	running.Wait()
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	if failures.Load() > 0 {
+		t.Fatalf("%d of %d ReadIndex calls failed", failures.Load(), callers)
+	}
+	if transport.snapshots > 0 {
+		t.Errorf("read rounds sent %d InstallSnapshots to a lagging follower", transport.snapshots)
+	}
+	for peerID, sent := range transport.appends {
+		if sent > callers/4 {
+			t.Errorf("peer %d got %d AppendEntries for %d concurrent reads: rounds are not shared", peerID, sent, callers)
+		}
 	}
 }

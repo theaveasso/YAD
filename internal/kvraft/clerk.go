@@ -11,7 +11,7 @@ import (
 const clerkRetryFor = 20 * time.Second
 
 type Clerk struct {
-	// ReadMode is the read path of every Get: log, readindex, lease or follower (empty: lease).
+	// ReadMode is the read path of every Get: log, readindex, lease or follower (empty: the server's default, readindex).
 	ReadMode string
 
 	servers   func() []*Server

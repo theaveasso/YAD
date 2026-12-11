@@ -16,6 +16,7 @@ type testCluster struct {
 	persisters []*MemoryPersister
 	transports []*FaultyTransport
 	crashed    map[int]bool
+	configure  func(config *Config)
 	nodesMu    sync.Mutex
 
 	mu          sync.Mutex
@@ -31,8 +32,13 @@ func mustNode(node *Node, err error) *Node {
 }
 
 func newTestCluster(t *testing.T, size int) *testCluster {
+	return newConfiguredTestCluster(t, size, nil)
+}
+
+func newConfiguredTestCluster(t *testing.T, size int, configure func(config *Config)) *testCluster {
 	t.Helper()
 	cluster := &testCluster{
+		configure:   configure,
 		t:           t,
 		network:     NewNetwork(),
 		nodes:       make([]*Node, size),
@@ -84,7 +90,11 @@ func (cluster *testCluster) startNode(id int) {
 	cluster.mu.Unlock()
 
 	applyCh := make(chan ApplyMsg)
-	node, err := NewNode(DefaultConfig(id, cluster.peers), cluster.transports[id], cluster.persisters[id], applyCh)
+	config := DefaultConfig(id, cluster.peers)
+	if cluster.configure != nil {
+		cluster.configure(&config)
+	}
+	node, err := NewNode(config, cluster.transports[id], cluster.persisters[id], applyCh)
 	if err != nil {
 		cluster.t.Fatalf("node %d: NewNode: %v", id, err)
 	}

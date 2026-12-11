@@ -110,6 +110,8 @@ type Config struct {
 	MaxClockDrift time.Duration
 	// Clock replaces time.Now (tests inject a clock that lies).
 	Clock func() time.Time
+
+	skipVotePromise bool
 }
 
 func DefaultConfig(id int, peers []int) Config {

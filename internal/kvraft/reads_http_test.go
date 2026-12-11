@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -113,5 +114,59 @@ func TestChangesFromAFollower(t *testing.T) {
 	}
 	if served := cluster.servers[followerID].reads.count(OperationChanges, pathFollower); served == 0 {
 		t.Fatal("the follower served no feed reads: they went to the leader")
+	}
+}
+
+type statusCounter struct {
+	http.ResponseWriter
+	misdirected *atomic.Int64
+}
+
+func (counter statusCounter) WriteHeader(status int) {
+	if status == http.StatusMisdirectedRequest {
+		counter.misdirected.Add(1)
+	}
+	counter.ResponseWriter.WriteHeader(status)
+}
+
+func (group *shardedGroup) countMisdirected() *atomic.Int64 {
+	misdirected := &atomic.Int64{}
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	for id, inner := range group.handlers {
+		group.handlers[id] = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			inner.ServeHTTP(statusCounter{ResponseWriter: response, misdirected: misdirected}, request)
+		})
+	}
+	return misdirected
+}
+
+func TestFollowerReadsDoNotMisleadTheRouterAboutTheLeader(t *testing.T) {
+	cluster := newShardedCluster(t, ServerOptions{})
+	first := cluster.addGroup(1)
+	second := cluster.addGroup(2)
+	config := cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
+	key := keyInShard(shardsOf(config, second.gid)[0])
+	writer := NewRemoteStore(first.addresses[:1])
+	defer writer.Close()
+	reader := NewRemoteStore(first.addresses[:1])
+	reader.ReadMode = ReadFollower
+	defer reader.Close()
+	if err := writer.Put(key, []byte("warm")); err != nil {
+		t.Fatal(err)
+	}
+	misdirected := second.countMisdirected()
+	for round := 1; round <= 6; round++ {
+		for range round {
+			if _, err := reader.Get(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Put(key, []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count := misdirected.Load(); count > 0 {
+		t.Fatalf("puts after follower reads were sent to a follower %d times: a follower read was remembered as the group's leader", count)
 	}
 }

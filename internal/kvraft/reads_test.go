@@ -151,3 +151,35 @@ func waitForLease(t *testing.T, server *Server) {
 	}
 	t.Fatal("the leader never held a lease")
 }
+
+func TestReadWithoutAModeUsesReadIndex(t *testing.T) {
+	cluster := newTestCluster(t)
+	clerk := NewClerk(cluster.currentServers)
+	if err := clerk.Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	leader := cluster.servers[cluster.leader()]
+	waitForLease(t, leader)
+	if value, err := readWith(leader, "", "k"); err != nil || value != "v" {
+		t.Fatalf("read without a mode = %q, %v", value, err)
+	}
+	if lease, index := leader.reads.count(OperationGet, pathLease), leader.reads.count(OperationGet, pathReadIndex); lease != 0 || index != 1 {
+		t.Fatalf("lease reads %d, readindex reads %d; want 0 and 1: a lease must be asked for, never the default", lease, index)
+	}
+}
+
+func TestServerDefaultReadModeIsConfigurable(t *testing.T) {
+	cluster := newTestClusterWith(t, 3, ServerOptions{DefaultRead: ReadLog})
+	clerk := NewClerk(cluster.currentServers)
+	if err := clerk.Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	leader := cluster.servers[cluster.leader()]
+	before := leader.reads.count(OperationGet, pathLog)
+	if value, err := readWith(leader, "", "k"); err != nil || value != "v" {
+		t.Fatalf("read without a mode = %q, %v", value, err)
+	}
+	if leader.reads.count(OperationGet, pathLog) != before+1 {
+		t.Fatal("a read without a mode did not use the server's default (log)")
+	}
+}

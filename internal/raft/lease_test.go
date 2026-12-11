@@ -200,3 +200,62 @@ func TestLeaseLapsesWithoutAcks(t *testing.T) {
 	lease := leader.config.ElectionTimeoutMin - leader.config.MaxClockDrift
 	waitForLease(t, leader, false, lease+150*time.Millisecond)
 }
+
+func electWhileTheLeaseIsHeld(t *testing.T, skipVotePromise bool) (otherLeaderCommitted bool) {
+	t.Helper()
+	cluster := newConfiguredTestCluster(t, 3, func(config *Config) {
+		config.ElectionTimeoutMin, config.ElectionTimeoutMax = time.Second, 2*time.Second
+		config.skipVotePromise = skipVotePromise
+	})
+	leaderID := cluster.checkOneLeader()
+	cluster.one("before", 3)
+	leader := cluster.node(leaderID)
+	waitForLease(t, leader, true, time.Second)
+
+	challengerID, voterID := (leaderID+1)%3, (leaderID+2)%3
+	cluster.network.Partition([]int{leaderID}, []int{challengerID, voterID})
+	challenger := cluster.node(challengerID)
+	challenger.startElection()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if _, isLeader := challenger.State(); isLeader {
+			index, _, _ := challenger.Propose([]byte("after"))
+			for time.Now().Before(deadline) {
+				if commitIndex, _ := challenger.Progress(); commitIndex >= index {
+					if !leader.HoldsLease() {
+						t.Fatal("the old leader's lease ran out before the check; the test is too slow to show anything")
+					}
+					return true
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false
+}
+
+func TestLeaseIsUnsafeWithoutTheVotePromise(t *testing.T) {
+	if !electWhileTheLeaseIsHeld(t, true) {
+		t.Fatal("without the vote promise no other leader committed while the old one held its lease: the negative control shows nothing")
+	}
+}
+
+func TestVotePromiseKeepsOtherLeadersOutDuringTheLease(t *testing.T) {
+	if electWhileTheLeaseIsHeld(t, false) {
+		t.Fatal("another leader committed a write while the old leader held its lease: a lease read there would be stale")
+	}
+}
+
+func TestLeaderLosesItsLeaseWhenItStepsDownForAVote(t *testing.T) {
+	clock := newManualClock()
+	leader := newClockedLeader(t, clock, DefaultConfig(0, threePeers), 1)
+	ackHeartbeat(leader, 1, heartbeatSend{at: clock.Now()})
+	if !leader.LeaseHeld(1) {
+		t.Fatal("no lease after an ack")
+	}
+	leader.HandleRequestVote(requestVote(2, 1, 5, 1))
+	if leader.LeaseHeld(1) {
+		t.Fatal("still held the term-1 lease after taking term 2 from a vote request")
+	}
+}

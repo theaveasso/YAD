@@ -47,6 +47,8 @@ type ServerOptions struct {
 	VacuumEvery time.Duration
 	// ChangeRetention is how long the change feed keeps an event, at least (default 2 min); it never trims past the version watermark.
 	ChangeRetention time.Duration
+	// DefaultRead is the read path of a GET that names none: log, readindex (default), lease or follower.
+	DefaultRead string
 
 	unsafeLocalReads       bool
 	dropMovedDuplicates    bool
@@ -108,6 +110,9 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	}
 	if server.options.VacuumEvery <= 0 {
 		server.options.VacuumEvery = defaultVacuumEvery
+	}
+	if server.options.DefaultRead == "" {
+		server.options.DefaultRead = ReadIndexed
 	}
 	if server.options.ChangeRetention <= 0 {
 		server.options.ChangeRetention = defaultChangeRetention

@@ -165,20 +165,27 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			address = router.pickServer(gid, servers, attempt)
 		}
 		result := router.withinBudget(ctx, forward(routeCtx, address))
+		learnsLeader := !isFollowerRead(command)
 		switch {
-		case result.status == 421:
+		case result.status == 421 && learnsLeader:
 			router.rememberLeader(gid, result.leaderHint)
 			last = result
 		case result.status == 409:
 			forceRefresh, last = true, result
+		case result.status == 421:
+			last = result
 		case result.outcome == "forward_failed":
-			router.rememberLeader(gid, "")
+			if learnsLeader {
+				router.rememberLeader(gid, "")
+			}
 			if !result.unreachable {
 				return result
 			}
 			last = result
 		default:
-			router.rememberLeader(gid, address)
+			if learnsLeader {
+				router.rememberLeader(gid, address)
+			}
 			return result
 		}
 	}

@@ -174,7 +174,7 @@ func (server *Server) linearizableGet(ctx context.Context, command Command) ([]b
 func (server *Server) getByMode(ctx context.Context, command Command) ([]byte, string, error) {
 	mode := command.Read
 	if mode == "" {
-		mode = ReadLease
+		mode = server.options.DefaultRead
 	}
 	onLeader := server.IsLeader()
 	switch {

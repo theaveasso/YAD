@@ -17,6 +17,7 @@ storage: 1Gi
 maxRaftState: 262144
 leaseReads: true
 maxClockDrift: 50ms
+defaultRead: readindex
 
 internalToken: ""
 

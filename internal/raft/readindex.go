@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -57,11 +58,9 @@ func (node *Node) leaderReadIndex(ctx context.Context) (int, error) {
 		return 0, ErrLeaderNotReady
 	}
 	index, term := node.commitIndex, node.currentTerm
-	node.readRound++
-	round := node.readRound
+	round := node.readRound + 1
 	node.mu.Unlock()
 
-	node.sendHeartbeats()
 	for {
 		node.mu.Lock()
 		if node.role != Leader || node.currentTerm != term {
@@ -72,6 +71,16 @@ func (node *Node) leaderReadIndex(ctx context.Context) (int, error) {
 			node.mu.Unlock()
 			return index, nil
 		}
+		if node.readRound < round && !node.readRoundInFlight() {
+			node.readRound = round
+			node.readRoundStarted = node.now()
+			peers := node.otherPeers()
+			node.mu.Unlock()
+			for _, peerID := range peers {
+				go node.sendReadHeartbeat(peerID, round)
+			}
+			continue
+		}
 		if node.readAcks == nil {
 			node.readAcks = make(chan struct{})
 		}
@@ -79,12 +88,45 @@ func (node *Node) leaderReadIndex(ctx context.Context) (int, error) {
 		node.mu.Unlock()
 		select {
 		case <-acks:
+		case <-time.After(node.config.HeartbeatInterval):
 		case <-ctx.Done():
 			return 0, ctx.Err()
 		case <-node.stopCh:
 			return 0, ErrNotLeader
 		}
 	}
+}
+
+func (node *Node) readRoundInFlight() bool {
+	return !node.roundAcked(node.readRound) && node.now().Sub(node.readRoundStarted) < 2*node.config.HeartbeatInterval
+}
+
+func (node *Node) sendReadHeartbeat(peerID int, round uint64) {
+	node.mu.Lock()
+	if node.role != Leader {
+		node.mu.Unlock()
+		return
+	}
+	previous := min(max(node.nextIndex[peerID]-1, node.snapshotIndex), node.lastIndex())
+	args := AppendEntriesArgs{
+		Term:         node.currentTerm,
+		LeaderID:     node.config.ID,
+		PrevLogIndex: previous,
+		PrevLogTerm:  node.termAt(previous),
+		LeaderCommit: node.commitIndex,
+	}
+	sent := heartbeatSend{at: node.now(), round: round}
+	node.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*node.config.HeartbeatInterval)
+	reply, err := node.transport.AppendEntries(ctx, peerID, args)
+	cancel()
+	if err != nil {
+		return
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	node.handleAppendEntriesReply(peerID, args, reply, sent)
 }
 
 func (node *Node) roundAcked(round uint64) bool {

@@ -23,7 +23,7 @@ var (
 )
 
 type RemoteStore struct {
-	// ReadMode is sent as read= with every GET: log, readindex, lease or follower (empty: the server's default, lease).
+	// ReadMode is sent as read= with every GET: log, readindex, lease or follower (empty: the server's default, readindex).
 	ReadMode string
 
 	addresses  []string

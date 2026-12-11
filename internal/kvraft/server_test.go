@@ -23,10 +23,11 @@ type testCluster struct {
 	persisters []*raft.MemoryPersister
 	configure  func(config *raft.Config)
 
-	mu      sync.Mutex
-	nodes   []*raft.Node
-	stores  []*memstore.Store
-	servers []*Server
+	mu          sync.Mutex
+	everStarted []*Server
+	nodes       []*raft.Node
+	stores      []*memstore.Store
+	servers     []*Server
 }
 
 func newTestCluster(t *testing.T) *testCluster {
@@ -94,6 +95,7 @@ func (cluster *testCluster) startServer(id int) {
 	server := NewServer(node, store, applyCh, cluster.persisters[id], cluster.options)
 	cluster.mu.Lock()
 	cluster.nodes[id], cluster.stores[id], cluster.servers[id] = node, store, server
+	cluster.everStarted = append(cluster.everStarted, server)
 	cluster.mu.Unlock()
 	cluster.network.Register(id, node)
 	node.Start()

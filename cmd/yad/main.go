@@ -41,7 +41,7 @@ func main() {
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
 	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
 	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | cdc | reads")
-	readMode := flag.String("read", "", "with --engine remote: how GETs are served: log | readindex | lease | follower (default: the server's, lease)")
+	readMode := flag.String("read", "", "with --engine remote: how GETs are served: log | readindex | lease | follower (default: the server's, readindex)")
 	watch := flag.String("watch", "", "with --engine remote: print the change feed of shards (all, or e.g. 3,5) until Ctrl-C")
 	from := flag.String("from", "now", "with --watch: start at now, snapshot (print the keys first), or after a position")
 	flag.Parse()

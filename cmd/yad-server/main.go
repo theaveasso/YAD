@@ -38,6 +38,7 @@ type nodeSettings struct {
 	maxRaftState int
 	leaseReads   bool
 	clockDrift   time.Duration
+	defaultRead  string
 	archive      archiveSettings
 }
 
@@ -53,8 +54,9 @@ func main() {
 	flag.StringVar(&settings.role, "role", "data", "data: serve keys as one replica of --group; controller: be one replica of the shard controller")
 	flag.IntVar(&settings.group, "group", 1, "replica group ID of this data node (1, 2, ...)")
 	flag.StringVar(&settings.controller, "controller", "", "HTTP addresses of the shard controller replicas, comma separated; empty = one group owns every shard")
-	flag.BoolVar(&settings.leaseReads, "lease-reads", true, "let the leader serve reads alone while it holds a lease from its heartbeats (false: ReadIndex only)")
-	flag.DurationVar(&settings.clockDrift, "max-clock-drift", 50*time.Millisecond, "how much faster the leader's clock may run than a follower's over one election timeout (150ms), process pauses included; the lease is 150ms minus this")
+	flag.BoolVar(&settings.leaseReads, "lease-reads", true, "allow read=lease: the leader answers alone while it holds a lease from its heartbeats (false: lease reads use ReadIndex)")
+	flag.DurationVar(&settings.clockDrift, "max-clock-drift", 50*time.Millisecond, "how much longer the leader's lease may last in real time than a follower's 150ms election timeout: the danger is a leader clock that runs SLOWER than a follower's, or stops (VM suspend); the lease is 150ms minus this")
+	flag.StringVar(&settings.defaultRead, "default-read", "readindex", "read path of a GET without read=: log | readindex | lease | follower")
 	archive := &settings.archive
 	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
 	flag.StringVar(&archive.bucket, "s3-bucket", "", "S3 bucket for snapshots; empty disables upload and restore. Login from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY")
@@ -149,6 +151,9 @@ func run(settings nodeSettings) error {
 	if settings.role != "data" {
 		return fmt.Errorf("--role %q: want data or controller", settings.role)
 	}
+	if !slices.Contains([]string{kvraft.ReadLog, kvraft.ReadIndexed, kvraft.ReadLease, kvraft.ReadFollower}, settings.defaultRead) {
+		return fmt.Errorf("--default-read %q: want log, readindex, lease or follower", settings.defaultRead)
+	}
 	id, dataDir, maxRaftState := settings.id, settings.dataDir, settings.maxRaftState
 	archive, err := newArchive(settings.archive, groupPrefix(settings.group), os.Getenv)
 	if err != nil {
@@ -178,7 +183,7 @@ func run(settings nodeSettings) error {
 			return fmt.Errorf("the Raft snapshot in %s can't be used: %w", dataDir, err)
 		}
 	}
-	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group}
+	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group, DefaultRead: settings.defaultRead}
 	if settings.controller != "" {
 		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")
 		if options.InternalToken == "" {
