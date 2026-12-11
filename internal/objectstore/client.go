@@ -16,6 +16,9 @@ import (
 // ErrNotFound is returned by Get when the object does not exist.
 var ErrNotFound = errors.New("objectstore: object not found")
 
+// ErrExists is returned by PutIfAbsent when the key already holds an object.
+var ErrExists = errors.New("objectstore: object already exists")
+
 // Config says where the bucket is and how to sign requests to it.
 type Config struct {
 	Endpoint    string
@@ -38,13 +41,19 @@ func New(config Config) *Client {
 
 // Put stores data under key.
 func (client *Client) Put(ctx context.Context, key string, data []byte) error {
-	_, err := client.send(ctx, http.MethodPut, objectPath(key), "", data)
+	_, err := client.send(ctx, http.MethodPut, objectPath(key), "", data, nil)
+	return err
+}
+
+// PutIfAbsent stores data under key only if no object is there yet (If-None-Match: *); otherwise ErrExists.
+func (client *Client) PutIfAbsent(ctx context.Context, key string, data []byte) error {
+	_, err := client.send(ctx, http.MethodPut, objectPath(key), "", data, map[string]string{"If-None-Match": "*"})
 	return err
 }
 
 // Get returns the object stored under key.
 func (client *Client) Get(ctx context.Context, key string) ([]byte, error) {
-	return client.send(ctx, http.MethodGet, objectPath(key), "", nil)
+	return client.send(ctx, http.MethodGet, objectPath(key), "", nil, nil)
 }
 
 type listBucketResult struct {
@@ -64,7 +73,7 @@ func (client *Client) List(ctx context.Context, prefix string) ([]string, error)
 		if continuationToken != "" {
 			query += "&continuation-token=" + uriEncode(continuationToken)
 		}
-		body, err := client.send(ctx, http.MethodGet, "", query, nil)
+		body, err := client.send(ctx, http.MethodGet, "", query, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -90,7 +99,7 @@ func objectPath(key string) string {
 	return "/" + strings.Join(segments, "/")
 }
 
-func (client *Client) send(ctx context.Context, method, escapedObjectPath, rawQuery string, body []byte) ([]byte, error) {
+func (client *Client) send(ctx context.Context, method, escapedObjectPath, rawQuery string, body []byte, headers map[string]string) ([]byte, error) {
 	target, err := url.Parse(client.config.Endpoint + "/" + uriEncode(client.config.Bucket) + escapedObjectPath)
 	if err != nil {
 		return nil, err
@@ -99,6 +108,9 @@ func (client *Client) send(ctx context.Context, method, escapedObjectPath, rawQu
 	request, err := http.NewRequestWithContext(ctx, method, target.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 	payloadHash := hashHex(body)
 	request.Header.Set("X-Amz-Content-Sha256", payloadHash)
@@ -115,6 +127,9 @@ func (client *Client) send(ctx context.Context, method, escapedObjectPath, rawQu
 	}
 	if response.StatusCode == http.StatusNotFound && method == http.MethodGet && escapedObjectPath != "" {
 		return nil, ErrNotFound
+	}
+	if headers["If-None-Match"] != "" && (response.StatusCode == http.StatusPreconditionFailed || response.StatusCode == http.StatusConflict) {
+		return nil, ErrExists
 	}
 	if response.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("objectstore: %s %s: %s: %.200s", method, target.Path, response.Status, responseBody)

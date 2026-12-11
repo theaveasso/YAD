@@ -131,16 +131,18 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 			panic(err)
 		}
 	}
+	if options.Controller != nil {
+		server.state = newGroupState()
+		if server.options.ShardTransport == nil {
+			server.options.ShardTransport = NewHTTPShardTransport(server.options.InternalToken)
+		}
+	}
 	server.stopGC = make(chan struct{})
 	go server.runVersionGC(server.stopGC)
 	go server.runFeedTrim(server.stopGC)
 	go server.runProtocolGate(server.stopGC)
 	go server.runFreezeExpiry(server.stopGC)
 	if options.Controller != nil {
-		server.state = newGroupState()
-		if server.options.ShardTransport == nil {
-			server.options.ShardTransport = NewHTTPShardTransport(server.options.InternalToken)
-		}
 		server.stopMigration = make(chan struct{})
 		go server.runMigration(server.stopMigration)
 	}

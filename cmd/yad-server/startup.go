@@ -16,7 +16,10 @@ import (
 	"github.com/theaveasso/YAD/internal/snapshotarchive"
 )
 
-const incarnationFile = "incarnation"
+const (
+	incarnationFile  = "incarnation"
+	restoreTermFence = 20
+)
 
 type member struct {
 	name          string
@@ -102,8 +105,7 @@ func prepareStart(ctx context.Context, store backup.ObjectStore, dataDir string,
 			return startup{}, err
 		}
 		if currentErr != nil {
-			log.Printf("restore: cannot read the restore marker (%v); starting from this disk's incarnation %q without checking it", currentErr, onDisk)
-			return nodeMember.startWith(store, onDisk, 0), nil
+			return startup{}, fmt.Errorf("cannot read the restore marker, so cannot check that this disk (incarnation %q) is not from before a restore: %w; exiting so the node is restarted once the bucket answers", onDisk, currentErr)
 		}
 		if onDisk != current.ID {
 			return startup{}, fmt.Errorf("this disk belongs to incarnation %q, but the cluster was restored from backup %s as incarnation %q: refusing to start; delete this disk so the node can rejoin the restored cluster", onDisk, current.Backup, current.ID)
@@ -148,6 +150,7 @@ func prepareStart(ctx context.Context, store backup.ObjectStore, dataDir string,
 		started.restoredIndex, err = prepareDisk(ctx, persister, started.archive, nodeMember.checkSnapshot, true)
 		return started, err
 	}
+	term += current.Generation << restoreTermFence
 	if err := raft.SeedForFullRestore(persister, index, term, seed); err != nil {
 		return startup{}, err
 	}

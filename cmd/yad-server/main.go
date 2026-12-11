@@ -67,6 +67,7 @@ func main() {
 	flag.StringVar(&settings.tool.restoreFrom, "restore-from-s3", "", "tool: verify backup <id> and make it the cluster's next incarnation, then exit (every pod must be stopped and its disk deleted)")
 	flag.StringVar(&settings.tool.verify, "verify-backup", "", "tool: download and check every object of backup <id>, then exit")
 	flag.BoolVar(&settings.tool.list, "list-backups", false, "tool: list the finished backups in --s3-bucket, then exit")
+	flag.BoolVar(&settings.tool.force, "force", false, "with --restore-from-s3: go ahead even if some nodes of the backup cannot be reached to check that they are stopped")
 	flag.Parse()
 
 	if settings.tool.active() {

@@ -304,6 +304,7 @@ func feedFaultOptions() ServerOptions {
 }
 
 func TestChangeFeedUnderFaults(t *testing.T) {
+	skipFaultRunWhenShort(t)
 	report := runFeedUnderFaults(t, feedFaultOptions(), 2*nemesisDuration(), false)
 	for _, problem := range report.problems {
 		t.Error(problem)
@@ -314,6 +315,7 @@ func TestChangeFeedUnderFaults(t *testing.T) {
 }
 
 func TestChangeFeedTrimsAndResyncsUnderFaults(t *testing.T) {
+	skipFaultRunWhenShort(t)
 	options := feedFaultOptions()
 	options.VersionRetention, options.ChangeRetention = 500*time.Millisecond, time.Second
 	report := runFeedUnderFaults(t, options, 2*nemesisDuration(), true)
@@ -326,6 +328,7 @@ func TestChangeFeedTrimsAndResyncsUnderFaults(t *testing.T) {
 }
 
 func TestChangeFeedCatchesALostMove(t *testing.T) {
+	skipFaultRunWhenShort(t)
 	options := feedFaultOptions()
 	options.dropMovedFeed = true
 	options.VersionRetention = time.Minute

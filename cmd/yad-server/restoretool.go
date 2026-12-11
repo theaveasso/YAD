@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/backup"
@@ -18,10 +19,13 @@ const (
 	probeTimeout = time.Second
 )
 
+const windowsConnectionRefused = syscall.Errno(10061)
+
 type toolSettings struct {
 	restoreFrom string
 	verify      string
 	list        bool
+	force       bool
 }
 
 func (tool toolSettings) active() bool {
@@ -45,7 +49,7 @@ func runTool(tool toolSettings, archive archiveSettings, controller string) erro
 		_, err := verifyBackup(ctx, objects, tool.verify)
 		return err
 	default:
-		return restoreFromBackup(ctx, objects, tool.restoreFrom, controller)
+		return restoreFromBackup(ctx, objects, tool.restoreFrom, controller, tool.force)
 	}
 }
 
@@ -73,8 +77,16 @@ func verifyBackup(ctx context.Context, objects backup.ObjectStore, id string) (b
 	if loaded.Manifest.StorageFormat != kvraft.SnapshotFormat {
 		return backup.Loaded{}, fmt.Errorf("backup %s: storage format %d, this server reads %d", id, loaded.Manifest.StorageFormat, kvraft.SnapshotFormat)
 	}
+	floor, err := generationFloor(loaded)
+	if err != nil {
+		return backup.Loaded{}, fmt.Errorf("backup %s: %w", id, err)
+	}
+	generation, err := backup.NextGeneration(ctx, objects, floor)
+	if err != nil {
+		return backup.Loaded{}, err
+	}
 	for gid, data := range loaded.GroupData {
-		if _, err := kvraft.PrepareFullRestore(data, 1); err != nil {
+		if _, err := kvraft.PrepareFullRestore(data, generation); err != nil {
 			return backup.Loaded{}, fmt.Errorf("backup %s: group %d: %w", id, gid, err)
 		}
 	}
@@ -83,11 +95,23 @@ func verifyBackup(ctx context.Context, objects backup.ObjectStore, id string) (b
 	for _, entry := range manifest.Groups {
 		fmt.Printf("  group %d: config %d, Raft index %d, %d bytes, sha256 %s\n", entry.Group, entry.ConfigNum, entry.RaftIndex, entry.Bytes, entry.SHA256[:12])
 	}
-	fmt.Printf("  every object present and unchanged; every shard held by exactly one group\n")
+	fmt.Printf("  every object present and unchanged; every shard held by exactly one group; a restore now would be generation %d\n", generation)
 	return loaded, nil
 }
 
-func liveAddresses(loaded backup.Loaded, controller string) []string {
+func generationFloor(loaded backup.Loaded) (int, error) {
+	floor := 1
+	for gid, data := range loaded.GroupData {
+		groupFloor, err := kvraft.RestoreGenerationFloor(data)
+		if err != nil {
+			return 0, fmt.Errorf("group %d: %w", gid, err)
+		}
+		floor = max(floor, groupFloor)
+	}
+	return floor, nil
+}
+
+func backupAddresses(loaded backup.Loaded, controller string) []string {
 	var addresses []string
 	latest := loaded.History[len(loaded.History)-1]
 	for _, gid := range latest.GroupIDs() {
@@ -98,28 +122,52 @@ func liveAddresses(loaded backup.Loaded, controller string) []string {
 			addresses = append(addresses, address)
 		}
 	}
-	var answering []string
+	return addresses
+}
+
+func probeAddresses(addresses []string) (answering, unknown []string) {
 	client := http.Client{Timeout: probeTimeout}
 	for _, address := range addresses {
 		response, err := client.Get("http://" + address + "/status")
-		if err != nil {
+		if err == nil {
+			response.Body.Close()
+			answering = append(answering, address)
 			continue
 		}
-		response.Body.Close()
-		answering = append(answering, address)
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, windowsConnectionRefused) {
+			unknown = append(unknown, address)
+		}
 	}
-	return answering
+	return answering, unknown
 }
 
-func restoreFromBackup(ctx context.Context, objects backup.ObjectStore, id, controller string) error {
+func checkNothingRuns(answering, unknown []string, force bool) error {
+	if len(answering) > 0 {
+		return fmt.Errorf("refusing to restore: %s still answer; stop every pod and delete its disk first (a full restore replaces the whole cluster)", strings.Join(answering, ", "))
+	}
+	if len(unknown) > 0 && !force {
+		return fmt.Errorf("refusing to restore: cannot tell whether %s are running (not reachable from here: no such host or no answer); run this inside the cluster network, or check yourself that every pod is stopped and every disk deleted and pass --force", strings.Join(unknown, ", "))
+	}
+	if len(unknown) > 0 {
+		fmt.Printf("WARNING: --force: not checked whether %s are running\n", strings.Join(unknown, ", "))
+	}
+	return nil
+}
+
+func restoreFromBackup(ctx context.Context, objects backup.ObjectStore, id, controller string, force bool) error {
 	loaded, err := verifyBackup(ctx, objects, id)
 	if err != nil {
 		return err
 	}
-	if answering := liveAddresses(loaded, controller); len(answering) > 0 {
-		return fmt.Errorf("refusing to restore: %s still answer; stop every pod and delete its disk first (a full restore replaces the whole cluster)", strings.Join(answering, ", "))
+	answering, unknown := probeAddresses(backupAddresses(loaded, controller))
+	if err := checkNothingRuns(answering, unknown, force); err != nil {
+		return err
 	}
-	restore, err := backup.StartRestore(ctx, objects, id)
+	floor, err := generationFloor(loaded)
+	if err != nil {
+		return err
+	}
+	restore, err := backup.StartRestore(ctx, objects, id, floor)
 	if err != nil {
 		return err
 	}

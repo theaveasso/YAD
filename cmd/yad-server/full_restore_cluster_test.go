@@ -456,6 +456,42 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	leaderCommit, _ := metricValue(cluster.groups[1][leaderStatus.ID].httpAddr, `yad_raft_commit_index{group="1"}`)
 	waitForMetric(t, wiped.httpAddr, `yad_raft_last_applied{group="1"}`, func(value float64) bool { return value >= leaderCommit }, "caught up after a second wipe")
 	t.Log("a node wiped again after the restore waited for the leader and caught up (its fresh start was already claimed)")
+
+	restoreAgain(t, cluster, current)
+}
+
+func restoreAgain(t *testing.T, cluster *restoreCluster, first backup.Restore) {
+	t.Helper()
+	ctx := context.Background()
+	client := kvraft.NewRemoteStore(dataAddresses(cluster))
+	putNumbered(t, client, "second", 50)
+	for _, gid := range []int{1, 2} {
+		cluster.waitForStatus(gid, "settled", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Moving) == 0 })
+	}
+	manifest := cluster.postBackup(cluster.groups[1][0].httpAddr)
+	cluster.destroyEveryDisk()
+	output, err := cluster.tool("--restore-from-s3", manifest.ID, "--controller", cluster.controllerFlag())
+	if err != nil {
+		t.Fatalf("restoring a backup taken after a restore: %v\n%s", err, output)
+	}
+	second, found, err := backup.ReadCurrent(ctx, cluster.objects)
+	if err != nil || !found || second.Backup != manifest.ID || second.Generation != first.Generation+1 {
+		t.Fatalf("second restore marker %+v, %v, %v; want backup %s at generation %d", second, found, err, manifest.ID, first.Generation+1)
+	}
+	cluster.startEvery()
+	for _, gid := range []int{1, 2} {
+		cluster.waitForStatus(gid, "the second incarnation", func(nodeStatus kvraft.Status) bool {
+			return nodeStatus.Incarnation == second.ID && len(nodeStatus.Moving) == 0
+		})
+	}
+	restored := kvraft.NewRemoteStore(dataAddresses(cluster))
+	expectNumbered(t, restored, "before", 200)
+	expectNumbered(t, restored, "second", 50)
+	resyncAt, _, err := restored.SnapshotShard(shardctrl.ShardOf([]byte("{feed}")))
+	if err != nil || resyncAt < 2<<40 {
+		t.Fatalf("snapshot after the second restore at %d, %v; want at least 2^41", resyncAt, err)
+	}
+	t.Logf("a backup taken after the first restore restored as generation %d: 200 + 50 keys back, clocks at %d", second.Generation, resyncAt)
 }
 
 func brokenManifests(t *testing.T, cluster *restoreCluster, good backup.Manifest) {

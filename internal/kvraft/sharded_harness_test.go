@@ -276,7 +276,7 @@ func (cluster *shardedCluster) settledAt() (shardctrl.Config, bool) {
 
 func (cluster *shardedCluster) waitSettled(limit time.Duration) shardctrl.Config {
 	cluster.t.Helper()
-	deadline := time.Now().Add(limit)
+	deadline := time.Now().Add(limit * slowdown())
 	for time.Now().Before(deadline) {
 		if latest, settled := cluster.settledAt(); settled && latest.Num > 0 {
 			return latest

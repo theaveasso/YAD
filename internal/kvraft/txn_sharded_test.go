@@ -82,14 +82,14 @@ func TestMoveTestCatchesTxnStateNotMoved(t *testing.T) {
 
 func (cluster *shardedCluster) waitSettledWhere(wanted func(shardctrl.Config) bool) shardctrl.Config {
 	cluster.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second * slowdown())
 	for time.Now().Before(deadline) {
 		if latest, settled := cluster.settledAt(); settled && wanted(latest) {
 			return latest
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	cluster.t.Fatal("the groups did not settle on the wanted config within 10 s")
+	cluster.t.Fatalf("the groups did not settle on the wanted config within %v", 10*time.Second*slowdown())
 	return shardctrl.Config{}
 }
 

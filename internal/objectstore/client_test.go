@@ -92,3 +92,17 @@ func TestServerErrorIsAnError(t *testing.T) {
 		t.Fatal("List succeeded against a failing server")
 	}
 }
+
+func TestPutIfAbsentRefusesAnExistingKey(t *testing.T) {
+	client, _ := newFakeClient(t, testCredentials)
+	ctx := context.Background()
+	if err := client.PutIfAbsent(ctx, "restore/generations/1.json", []byte("first")); err != nil {
+		t.Fatalf("first PutIfAbsent: %v", err)
+	}
+	if err := client.PutIfAbsent(ctx, "restore/generations/1.json", []byte("second")); !errors.Is(err, objectstore.ErrExists) {
+		t.Fatalf("second PutIfAbsent = %v, want ErrExists", err)
+	}
+	if got, _ := client.Get(ctx, "restore/generations/1.json"); string(got) != "first" {
+		t.Fatalf("after a refused PutIfAbsent the object is %q, want first", got)
+	}
+}

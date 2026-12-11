@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -25,6 +26,17 @@ func newMemoryStore() *memoryStore {
 func (store *memoryStore) Put(ctx context.Context, key string, data []byte) error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	store.objects[key] = slices.Clone(data)
+	store.order = append(store.order, key)
+	return nil
+}
+
+func (store *memoryStore) PutIfAbsent(ctx context.Context, key string, data []byte) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if _, exists := store.objects[key]; exists {
+		return objectstore.ErrExists
+	}
 	store.objects[key] = slices.Clone(data)
 	store.order = append(store.order, key)
 	return nil
@@ -185,11 +197,11 @@ func TestStartRestoreIncrementsTheGeneration(t *testing.T) {
 	if _, found, err := ReadCurrent(ctx, store); found || err != nil {
 		t.Fatalf("no restore yet: found=%v err=%v", found, err)
 	}
-	first, err := StartRestore(ctx, store, "test-1")
+	first, err := StartRestore(ctx, store, "test-1", 1)
 	if err != nil || first.Generation != 1 || first.Backup != "test-1" || first.ID == "" {
 		t.Fatalf("first restore %+v, %v", first, err)
 	}
-	second, err := StartRestore(ctx, store, "test-1")
+	second, err := StartRestore(ctx, store, "test-1", 1)
 	if err != nil || second.Generation != 2 || second.ID == first.ID {
 		t.Fatalf("second restore %+v, %v", second, err)
 	}
@@ -220,5 +232,88 @@ func TestClaimOnce(t *testing.T) {
 	other, err := Claim(ctx, store, restore, "group-1", 1)
 	if err != nil || !other {
 		t.Fatalf("another node's claim = %v, %v", other, err)
+	}
+}
+
+type racingStore struct {
+	*memoryStore
+	listed *sync.WaitGroup
+}
+
+func (store racingStore) List(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := store.memoryStore.List(ctx, prefix)
+	if prefix == generationPrefix {
+		store.listed.Done()
+		store.listed.Wait()
+	}
+	return keys, err
+}
+
+func TestConcurrentRestoresExactlyOneWins(t *testing.T) {
+	var listed sync.WaitGroup
+	listed.Add(2)
+	store := racingStore{newMemoryStore(), &listed}
+	ctx := context.Background()
+	results := make(chan error, 2)
+	restores := make(chan Restore, 2)
+	for range 2 {
+		go func() {
+			restore, err := StartRestore(ctx, store, "test-1", 1)
+			restores <- restore
+			results <- err
+		}()
+	}
+	failures := 0
+	for range 2 {
+		if err := <-results; err != nil {
+			failures++
+			if !strings.Contains(err.Error(), "generation 1") {
+				t.Errorf("the losing restore: %v, want a message naming generation 1", err)
+			}
+		}
+	}
+	if failures != 1 {
+		t.Fatalf("%d of 2 concurrent restores failed, want exactly 1", failures)
+	}
+	current, found, err := ReadCurrent(ctx, store)
+	winner := Restore{}
+	for range 2 {
+		if restore := <-restores; restore.ID != "" && restore.ID == current.ID {
+			winner = restore
+		}
+	}
+	if err != nil || !found || winner.ID == "" || current.Generation != 1 {
+		t.Fatalf("after the race current = %+v, %v, %v; want the winner at generation 1", current, found, err)
+	}
+}
+
+func TestNextGenerationRespectsTheFloorAndEveryTakenGeneration(t *testing.T) {
+	store := newMemoryStore()
+	ctx := context.Background()
+	if generation, _ := NextGeneration(ctx, store, 3); generation != 3 {
+		t.Fatalf("empty bucket, floor 3: generation %d, want 3", generation)
+	}
+	first, err := StartRestore(ctx, store, "test-1", 2)
+	if err != nil || first.Generation != 2 {
+		t.Fatalf("restore with floor 2 = %+v, %v", first, err)
+	}
+	store.mu.Lock()
+	delete(store.objects, currentRestoreKey)
+	store.mu.Unlock()
+	if generation, _ := NextGeneration(ctx, store, 1); generation != 3 {
+		t.Fatalf("restore/current.json lost after generation 2: next %d, want 3", generation)
+	}
+}
+
+func TestCurrentMustMatchItsGeneration(t *testing.T) {
+	store := newMemoryStore()
+	ctx := context.Background()
+	if _, err := StartRestore(ctx, store, "test-1", 1); err != nil {
+		t.Fatal(err)
+	}
+	forged, _ := json.Marshal(Restore{ID: "r-other", Backup: "test-2", Generation: 1})
+	store.Put(ctx, currentRestoreKey, forged)
+	if _, _, err := ReadCurrent(ctx, store); err == nil || !strings.Contains(err.Error(), "r-other") {
+		t.Fatalf("restore/current.json names a restore that doesn't own its generation: %v", err)
 	}
 }

@@ -299,3 +299,28 @@ func TestBackupGroupClientFreezesCapturesAndThaws(t *testing.T) {
 		t.Fatal("a freeze with the wrong token was accepted")
 	}
 }
+
+func TestRestoreGenerationFloorIsAboveEveryClockInTheSnapshot(t *testing.T) {
+	server := newStandaloneBareServer()
+	commit(t, server, txnSpec{isolation: IsolationSnapshot, writes: map[string]string{"a": "1"}})
+	original, err := encodeSnapshot(server.store, server.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if floor, err := RestoreGenerationFloor(original); err != nil || floor != 1 {
+		t.Fatalf("floor of a never-restored snapshot = %d, %v; want 1", floor, err)
+	}
+	restoredOnce := restoredServer(t, original, 1)
+	commit(t, restoredOnce, txnSpec{snapshot: uint64(1) << 40, isolation: IsolationSnapshot, writes: map[string]string{"a": "2"}})
+	afterRestore, err := encodeSnapshot(restoredOnce.store, restoredOnce.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor, err := RestoreGenerationFloor(afterRestore)
+	if err != nil || floor != 2 {
+		t.Fatalf("floor of a snapshot taken after the first restore = %d, %v; want 2", floor, err)
+	}
+	if _, err := PrepareFullRestore(afterRestore, floor); err != nil {
+		t.Fatalf("restoring a backup taken after a restore at its floor: %v", err)
+	}
+}

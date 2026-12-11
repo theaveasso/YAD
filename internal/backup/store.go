@@ -23,6 +23,7 @@ const (
 // ObjectStore is the part of an S3 client backups need.
 type ObjectStore interface {
 	Put(ctx context.Context, key string, data []byte) error
+	PutIfAbsent(ctx context.Context, key string, data []byte) error
 	Get(ctx context.Context, key string) ([]byte, error)
 	List(ctx context.Context, prefix string) ([]string, error)
 }

@@ -77,7 +77,7 @@ func TestStartWithoutARestoreUsesTheOriginalPrefix(t *testing.T) {
 func TestFirstStartOfARestoreSeedsWithoutWaitingSecondStartWaits(t *testing.T) {
 	store, _ := newFakeBucket(t)
 	writeFakeBackup(t, store)
-	restore, err := backup.StartRestore(context.Background(), store, "test-1")
+	restore, err := backup.StartRestore(context.Background(), store, "test-1", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestDiskOfAnotherIncarnationRefusesToStart(t *testing.T) {
 	persister := raft.NewMemoryPersister()
 	raft.MarkWaitingForLeader(persister)
 	writeFakeBackup(t, store)
-	restore, _ := backup.StartRestore(context.Background(), store, "test-1")
+	restore, _ := backup.StartRestore(context.Background(), store, "test-1", 1)
 	_, err := prepareStart(context.Background(), store, dataDir, persister, testGroupMember(0, nil))
 	if err == nil || !strings.Contains(err.Error(), restore.ID) {
 		t.Fatalf("a disk from before the restore: %v, want a refusal naming %s", err, restore.ID)
@@ -144,9 +144,8 @@ func TestUnreachableBucket(t *testing.T) {
 	persister := raft.NewMemoryPersister()
 	raft.MarkWaitingForLeader(persister)
 	fake.SetFailing(true)
-	started, err := prepareStart(context.Background(), store, dataDir, persister, testGroupMember(0, nil))
-	if err != nil || started.prefix != "restores/r-earlier/groups/1/" {
-		t.Fatalf("a disk with data and the bucket down: %+v, %v; want a start with the disk's own prefix", started, err)
+	if started, err := prepareStart(context.Background(), store, dataDir, persister, testGroupMember(0, nil)); err == nil {
+		t.Fatalf("a disk with data and the bucket down started (%+v); it may be from before a restore, so it must wait for the bucket", started)
 	}
 	if _, err := prepareStart(context.Background(), store, t.TempDir(), raft.NewMemoryPersister(), testGroupMember(0, nil)); err == nil {
 		t.Fatal("an empty disk started without the bucket")
@@ -156,7 +155,7 @@ func TestUnreachableBucket(t *testing.T) {
 func TestSeedRefusesAChangedObject(t *testing.T) {
 	store, fake := newFakeBucket(t)
 	writeFakeBackup(t, store)
-	backup.StartRestore(context.Background(), store, "test-1")
+	backup.StartRestore(context.Background(), store, "test-1", 1)
 	if err := store.Put(context.Background(), backup.GroupKey("test-1", 1), []byte("group-X")); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +177,7 @@ func TestSeedRefusesAChangedObject(t *testing.T) {
 func TestGroupMissingFromTheBackupStartsNew(t *testing.T) {
 	store, _ := newFakeBucket(t)
 	writeFakeBackup(t, store)
-	restore, _ := backup.StartRestore(context.Background(), store, "test-1")
+	restore, _ := backup.StartRestore(context.Background(), store, "test-1", 1)
 	persister := raft.NewMemoryPersister()
 	started := startNode(t, store, t.TempDir(), persister, dataMember(3, 0, nil, acceptAnySnapshot))
 	if started.prefix != restore.Prefix()+"groups/3/" || waitsForLeader(t, persister) {
@@ -189,7 +188,7 @@ func TestGroupMissingFromTheBackupStartsNew(t *testing.T) {
 func TestControllerSeedsTheBackedUpHistory(t *testing.T) {
 	store, _ := newFakeBucket(t)
 	manifest := writeFakeBackup(t, store)
-	backup.StartRestore(context.Background(), store, "test-1")
+	backup.StartRestore(context.Background(), store, "test-1", 1)
 	persister := raft.NewMemoryPersister()
 	started := startNode(t, store, t.TempDir(), persister, controllerMember(0))
 	snapshot, _ := persister.ReadSnapshot()
@@ -206,6 +205,24 @@ func waitsForLeader(t *testing.T, persister raft.Persister) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := node.HandleRequestVote(raft.RequestVoteArgs{Term: 50, CandidateID: 0, LastLogIndex: 1000, LastLogTerm: 40})
+	reply := node.HandleRequestVote(raft.RequestVoteArgs{Term: 1 << 40, CandidateID: 0, LastLogIndex: 1 << 40, LastLogTerm: 1 << 40})
 	return !reply.VoteGranted
+}
+
+func TestRestoredNodesRefuseAVoteFromAStaleDisk(t *testing.T) {
+	store, _ := newFakeBucket(t)
+	writeFakeBackup(t, store)
+	backup.StartRestore(context.Background(), store, "test-1", 1)
+	persister := raft.NewMemoryPersister()
+	startNode(t, store, t.TempDir(), persister, testGroupMember(0, nil))
+	config := raft.DefaultConfig(1, []int{0, 1, 2})
+	config.UnsafeSkipVotePromise = true
+	node, err := raft.NewNode(config, nil, persister, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleCandidate := raft.RequestVoteArgs{Term: 500, CandidateID: 2, LastLogIndex: 100000, LastLogTerm: 400}
+	if reply := node.HandleRequestVote(staleCandidate); reply.VoteGranted {
+		t.Fatalf("a node seeded from the backup (Raft term 3) voted for a disk from before the restore at term 500, log term 400: %+v", reply)
+	}
 }

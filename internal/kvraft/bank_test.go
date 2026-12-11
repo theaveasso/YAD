@@ -132,6 +132,7 @@ func runBankUnderFaults(t *testing.T, options ServerOptions, isolation Isolation
 }
 
 func TestBankTransfersKeepTheTotalUnderFaults(t *testing.T) {
+	skipFaultRunWhenShort(t)
 	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond}, IsolationSnapshot, func(*txnworkload.Bank) {})
 	if err := report.Check(bank); err != nil {
 		t.Fatal(err)
@@ -164,6 +165,7 @@ func TestBankCatchesLostUpdatesWithoutConflictCheck(t *testing.T) {
 }
 
 func TestSerializableBankAndBookingsUnderFaults(t *testing.T) {
+	skipFaultRunWhenShort(t)
 	options := ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond, MinIsolation: IsolationSerializable}
 	report, bank := runBankUnderFaults(t, options, IsolationSerializable, func(bank *txnworkload.Bank) {
 		bank.Incrementers, bank.Bookers, bank.Slots = 1, 2, 4
@@ -242,7 +244,7 @@ func (cluster *shardedCluster) expectReplicasAgree(shard int) {
 		}
 		return text.String()
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(10 * time.Second * slowdown())
 	for {
 		servers := owner.liveServers()
 		views := map[string]bool{}
@@ -256,7 +258,7 @@ func (cluster *shardedCluster) expectReplicasAgree(shard int) {
 			for view := range views {
 				cluster.t.Logf("replica view: %.300s", view)
 			}
-			cluster.t.Fatalf("the %d live replicas of group %d still disagree on shard %d after 10 s", len(servers), owner.gid, shard)
+			cluster.t.Fatalf("the %d live replicas of group %d still disagree on shard %d after %v", len(servers), owner.gid, shard, 10*time.Second*slowdown())
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

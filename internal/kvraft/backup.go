@@ -179,3 +179,16 @@ func PrepareFullRestore(data []byte, generation int) ([]byte, error) {
 
 // SnapshotFormat is the storage format of this build's group snapshots.
 const SnapshotFormat = storageFormat
+
+// RestoreGenerationFloor is the lowest restore generation whose clock start lies above every clock in this group snapshot.
+func RestoreGenerationFloor(data []byte) (int, error) {
+	snapshot, err := decodeStoreSnapshot(data)
+	if err != nil {
+		return 0, err
+	}
+	var highest uint64
+	for shard := range snapshot.State.Txn {
+		highest = max(highest, snapshot.State.Txn[shard].Clock)
+	}
+	return int(highest>>restoreClockShift) + 1, nil
+}

@@ -35,7 +35,7 @@ if [ -n "$pods" ] || [ -n "$disks" ]; then
   exit 1
 fi
 
-yad_server --restore-from-s3 "$backup_id"
+yad_server --restore-from-s3 "$backup_id" --force
 
 statefulsets="$(kubectl --context "$context" get statefulsets -l app.kubernetes.io/name=yad -o name)"
 for statefulset in $statefulsets; do

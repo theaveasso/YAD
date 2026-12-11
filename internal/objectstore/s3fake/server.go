@@ -85,6 +85,10 @@ func (server *Server) ServeHTTP(response http.ResponseWriter, request *http.Requ
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(request.URL.Path, "/"), "/")
 	switch {
 	case request.Method == http.MethodPut && key != "":
+		if _, exists := server.objects[bucket+"/"+key]; exists && request.Header.Get("If-None-Match") == "*" {
+			http.Error(response, "PreconditionFailed", http.StatusPreconditionFailed)
+			return
+		}
 		server.objects[bucket+"/"+key] = body
 	case request.Method == http.MethodGet && key != "":
 		data, found := server.objects[bucket+"/"+key]
