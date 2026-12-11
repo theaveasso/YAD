@@ -6,7 +6,9 @@ source "$repo_root/scripts/floci-env.sh"
 export PATH="$PATH:${LOCALAPPDATA:-}/Microsoft/WinGet/Links"
 main="$repo_root/infra/main"
 
-tofu -chdir="$main" init -input=false -reconfigure -backend-config=floci.s3.tfbackend >/dev/null
+if [ ! -f "$main/.terraform/terraform.tfstate" ]; then
+  tofu -chdir="$main" init -input=false -reconfigure -backend-config=floci.s3.tfbackend >/dev/null
+fi
 groups="$(tofu -chdir="$main" output -raw yad_groups)"
 image_id="$(tofu -chdir="$main" output -raw yad_image_id)"
 

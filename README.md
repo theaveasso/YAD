@@ -13,6 +13,7 @@ Kubernetes deployment built from code. Standard library only.
 | M4 | kind + OpenTofu + Floci, a StatefulSet, Prometheus/Grafana, followers forward to the leader |
 | M5 | Snapshots uploaded to S3 (hand-written SigV4 client); a node whose disk is wiped restores from S3 and catches up |
 | M6 | Chaos Mesh kills, partitions and slows pods while a recording client checks every answer for linearizability |
+| M7 | 12 hash shards over several Raft groups; a shard controller; `make add-group` moves shards to a new group live |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -48,11 +49,12 @@ S3, then applies two OpenTofu stages:
 1. `infra/bootstrap` creates the bucket that holds OpenTofu's own state.
 2. `infra/main` creates a kind cluster (1 control plane, 2 workers), installs
    `kube-prometheus-stack`, and installs YAD's Helm chart (`deploy/helm/yad`):
-   a 3-pod StatefulSet with a disk per pod.
+   two replica groups (`yad-g1-0..2`, `yad-g2-0..2`) and the shard controller
+   (`yad-ctrl-0..2`), each a 3-pod StatefulSet with a disk per pod.
 
 | What | Where |
 |---|---|
-| YAD (any pod; followers forward to the leader) | `curl -X PUT localhost:8080/kv/color -d blue` |
+| YAD (any data pod; it forwards to the leader of the key's group) | `curl -X PUT localhost:8080/kv/color -d blue` |
 | Grafana, dashboard "YAD" | http://localhost:3000, user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env` |
 | Prometheus | http://localhost:9090 |
 | Pods | `kubectl --context kind-yad get pods` |
@@ -62,7 +64,7 @@ Try deleting the leader while watching the dashboard:
 ![Deleting the leader pod: yad-2 takes over within one 5 s step and requests keep flowing](docs/images/leader-failover.gif)
 
 ```sh
-kubectl --context kind-yad delete pod yad-0
+kubectl --context kind-yad delete pod yad-g1-0
 ```
 
 End-to-end tests against the running cluster:
@@ -83,23 +85,23 @@ only touch YAD pods:
 | Experiment | What it does |
 |---|---|
 | `pod-kill.yaml` | Every 25 s, kill one random YAD pod (no grace period) |
-| `network-partition.yaml` | Every 20 s, cut one random pod off from the other two for 8 s |
+| `network-partition.yaml` | Every 20 s, cut one random pod off from the other YAD pods for 8 s |
 | `network-delay.yaml` | Every 40 s, add 20 ms ± 10 ms to one pod's traffic for 10 s |
 
 ```sh
 make chaos-start        # apply the schedules
-make chaos-kill-leader  # find the leader and have Chaos Mesh kill it
+make chaos-kill-leader  # find a random group's leader and have Chaos Mesh kill it
 make chaos-stop         # remove every experiment
 ```
 
 ![Chaos Mesh kills the leader three times: one leader per term, terms only go up, requests keep flowing](docs/images/chaos-leader-kills.gif)
 
 `TestE2ELinearizableUnderChaos` runs 6 clients against `127.0.0.1:8080` for 60 s
-with the schedules on and the leader killed every 20 s (at 10 s, 30 s, 50 s, between the partitions), records every call with
+with the schedules on and a leader killed every 20 s (at 10 s, 30 s, 50 s, between the partitions; each time the next group's, the controller included), records every call with
 its start and end time, and runs the linearizability checker on the history. A
 write that timed out counts as "may have happened, at any time after it
 started", not as a failure. The same test asks Prometheus about that minute:
-one leader per term, terms never go down, successful requests at every step.
+one leader per term in every group, terms never go down, successful requests at every step.
 
 Request metrics count each client request once, on the pod the client called
 (a forwarded request is not counted again by the leader); outcomes are `ok`,
@@ -109,16 +111,16 @@ Request metrics count each client request once, on the pod the client called
 ### Snapshots in S3
 
 Every node uploads each Raft snapshot it takes to the `yad-snapshots` bucket on
-Floci (`snapshots/node-<id>/<index>-<term>.snap`). A node that starts with an
-empty disk downloads the newest snapshot from any node, installs it, and catches
-up from the leader. Until it has caught up it neither votes nor starts elections.
+Floci (`groups/<group>/snapshots/node-<id>/<index>-<term>.snap`). A node that
+starts with an empty disk downloads the newest snapshot of its own group, installs
+it, and catches up from the leader. Until it has caught up it neither votes nor starts elections.
 
 Wipe a node's disk and watch it come back:
 
 ```sh
-kubectl --context kind-yad delete pvc data-yad-1 --wait=false
-kubectl --context kind-yad delete pod yad-1
-kubectl --context kind-yad logs yad-1 | grep restore
+kubectl --context kind-yad delete pvc data-yad-g1-1 --wait=false
+kubectl --context kind-yad delete pod yad-g1-1
+kubectl --context kind-yad logs yad-g1-1 | grep restore
 ```
 
 | Server flag | Meaning |
@@ -129,7 +131,7 @@ kubectl --context kind-yad logs yad-1 | grep restore
 
 Startup with an empty disk: S3 unreachable → the node exits and Kubernetes
 retries; no readable snapshot but the cluster has committed before (marker
-`cluster/initialised`) → it starts empty and waits for the leader; nothing in the
+`groups/<group>/initialised`) → it starts empty and waits for the leader; nothing in the
 bucket → a new cluster, normal start. A leader that loses contact with a majority
 steps down (check-quorum).
 
@@ -141,6 +143,49 @@ The login comes from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; on Kubernete
 these are a Secret made from `FLOCI_*` in `.env`. Metrics:
 `yad_snapshot_uploads_total{outcome}` and `yad_snapshot_restored_index`, both on
 the Grafana dashboard.
+
+### Shards and replica groups
+
+The key space is hashed into 12 shards (`FNV-1a(key) mod 12`). Each replica group
+is its own Raft group and serves the shards the **shard controller** gives it.
+The controller is a 3-pod Raft group too; it keeps numbered configurations
+(config N: shard → group, group → its pods) and moves as few shards as possible
+when a group joins or leaves.
+
+```sh
+make add-group     # adds yad-g3-0..2; its leader joins the controller, shards move to it live
+curl localhost:8080/status                         # this pod's group, config number, shards it serves
+kubectl --context kind-yad exec yad-ctrl-0 -- wget -qO- localhost:8000/ctrl/query   # newest config
+```
+
+![make add-group under load: a fourth group joins, each group goes from 4 shards to 3, requests keep flowing](docs/images/shards-move.gif)
+
+| Step | What happens |
+|---|---|
+| New group starts | its leader sees it has never applied a config and isn't in the newest one, and calls Join |
+| Controller | writes config N+1 through its own log: each group keeps `12 / groups` shards, only the surplus moves |
+| Every group | applies configs one at a time, **through its own Raft log**, only once its shards from the previous config have settled |
+| Gaining group | pulls each new shard (its keys **and** its duplicate table) from the previous owner, installs it with a log entry, starts serving |
+| Losing group | stops serving the shard at once, keeps a frozen copy until the new owner confirms, then deletes it (another log entry) |
+| A request for a key | any data pod finds the owner in its cached config and forwards to that group's leader; a group that doesn't serve the shard answers 409 and the pod re-routes |
+
+`TestE2EAddNodeShardsMoveLive` runs the M6 workload (6 recording clients) through
+`127.0.0.1:8080`, runs `make add-group` after 15 s, waits until every group serves
+exactly the shards of the newest config, then checks the history for
+linearizability, reads every acknowledged write back, and asks the new group's
+leader directly (no forwarding) for the keys it now owns.
+
+| Server flag | Meaning |
+|---|---|
+| `--role` | `data` (default) or `controller` |
+| `--group` | replica group ID of a data node (default 1) |
+| `--controller` | HTTP addresses of the controller pods; empty = one group owns every shard (local mode, `docker compose`) |
+
+Metrics carry a `group` label (`controller` for the controller):
+`yad_shard_serving{group,shard}`, `yad_shards{group,status}`,
+`yad_shard_config_number`, `yad_shards_installed_total`, and
+`yad_controller_config_number`. There is no `remove-group`: each e2e run adds a
+group (3 pods), so after a few runs `make down && make up` goes back to two.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
