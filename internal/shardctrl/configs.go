@@ -62,8 +62,12 @@ func (configs *Configs) Join(gid int, servers []string) error {
 // Leave removes groups and gives their shards to the others.
 func (configs *Configs) Leave(gids []int) error {
 	next := configs.next()
+	before := len(next.Groups)
 	for _, gid := range gids {
 		delete(next.Groups, gid)
+	}
+	if len(next.Groups) == before {
+		return nil
 	}
 	if len(next.Groups) == 0 {
 		return ErrLastGroup

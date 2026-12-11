@@ -81,3 +81,28 @@ func (counter *CounterVec) WritePrometheus(writer io.Writer, name, help string) 
 		fmt.Fprintf(writer, "%s{%s} %d\n", name, labels, counter.counts[labels])
 	}
 }
+
+func WriteGaugeHeader(writer io.Writer, name, help string) {
+	fmt.Fprintf(writer, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+}
+
+func WriteSample(writer io.Writer, name, labels string, value float64) {
+	fmt.Fprintf(writer, "%s{%s} %v\n", name, labels, value)
+}
+
+func WriteLabelledGauge(writer io.Writer, name, help, labels string, value float64) {
+	WriteGaugeHeader(writer, name, help)
+	WriteSample(writer, name, labels, value)
+}
+
+// WriteRaftGauges writes term, leadership, commit index and last applied index of one Raft node.
+func WriteRaftGauges(writer io.Writer, labels string, term int, isLeader bool, commitIndex, lastApplied int) {
+	leaderValue := 0.0
+	if isLeader {
+		leaderValue = 1
+	}
+	WriteLabelledGauge(writer, "yad_raft_term", "Current Raft term of this node.", labels, float64(term))
+	WriteLabelledGauge(writer, "yad_raft_is_leader", "1 if this node is the leader, otherwise 0.", labels, leaderValue)
+	WriteLabelledGauge(writer, "yad_raft_commit_index", "Highest log index known to be committed.", labels, float64(commitIndex))
+	WriteLabelledGauge(writer, "yad_raft_last_applied", "Highest log index applied to the store.", labels, float64(lastApplied))
+}

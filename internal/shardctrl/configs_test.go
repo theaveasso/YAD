@@ -169,3 +169,12 @@ func TestShardOfIsStableAndInRange(t *testing.T) {
 		t.Fatalf("1000 keys hit only %d shards", len(seen))
 	}
 }
+
+func TestLeaveOfANonMemberChangesNothing(t *testing.T) {
+	configs := NewConfigs()
+	configs.Join(1, servers(1))
+	configs.Join(2, servers(2))
+	if err := configs.Leave([]int{7}); err != nil || configs.Latest().Num != 2 {
+		t.Fatalf("Leave of a non-member: %v, config %d; want no new config", err, configs.Latest().Num)
+	}
+}

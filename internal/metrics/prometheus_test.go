@@ -61,3 +61,18 @@ func TestCounterVec(t *testing.T) {
 	counter.WritePrometheus(&output, "yad_requests_total", "requests")
 	expectLinesInOrder(t, output.String(), "# TYPE yad_requests_total counter", `yad_requests_total{operation="put",outcome="ok"} 2`)
 }
+
+func TestLabelledGaugesAndRaftGauges(t *testing.T) {
+	var output strings.Builder
+	WriteGaugeHeader(&output, "yad_test_shards", "Shards.")
+	WriteSample(&output, "yad_test_shards", `group="2",status="serving"`, 6)
+	WriteRaftGauges(&output, `group="2"`, 7, true, 40, 39)
+	expectLinesInOrder(t, output.String(),
+		`# TYPE yad_test_shards gauge`,
+		`yad_test_shards{group="2",status="serving"} 6`,
+		`yad_raft_term{group="2"} 7`,
+		`yad_raft_is_leader{group="2"} 1`,
+		`yad_raft_commit_index{group="2"} 40`,
+		`yad_raft_last_applied{group="2"} 39`,
+	)
+}
