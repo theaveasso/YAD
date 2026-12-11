@@ -131,6 +131,14 @@ func prepareStart(ctx context.Context, store backup.ObjectStore, dataDir string,
 		started.restoredIndex, err = prepareEmptyDisk(ctx, persister, started.archive, nodeMember.checkSnapshot)
 		return started, err
 	}
+	data, err := backup.ReadObject(ctx, store, info, nodeMember.name)
+	if err != nil {
+		return startup{}, fmt.Errorf("restore %s: %w", current.ID, err)
+	}
+	seed, err := nodeMember.prepareSeed(data, current.Generation)
+	if err != nil {
+		return startup{}, fmt.Errorf("restore %s: %s: %w", current.ID, nodeMember.name, err)
+	}
 	fresh, err := backup.Claim(ctx, store, current, nodeMember.name, nodeMember.nodeID)
 	if err != nil {
 		return startup{}, fmt.Errorf("restore %s: %w", current.ID, err)
@@ -139,14 +147,6 @@ func prepareStart(ctx context.Context, store backup.ObjectStore, dataDir string,
 		log.Printf("restore %s: %s node %d already had its fresh start; this empty disk waits for the leader", current.ID, nodeMember.name, nodeMember.nodeID)
 		started.restoredIndex, err = prepareDisk(ctx, persister, started.archive, nodeMember.checkSnapshot, true)
 		return started, err
-	}
-	data, err := backup.ReadObject(ctx, store, info, nodeMember.name)
-	if err != nil {
-		return startup{}, fmt.Errorf("restore %s: %w", current.ID, err)
-	}
-	seed, err := nodeMember.prepareSeed(data, current.Generation)
-	if err != nil {
-		return startup{}, fmt.Errorf("restore %s: %s: %w", current.ID, nodeMember.name, err)
 	}
 	if err := raft.SeedForFullRestore(persister, index, term, seed); err != nil {
 		return startup{}, err
