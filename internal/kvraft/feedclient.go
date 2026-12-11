@@ -51,7 +51,14 @@ func (store *RemoteStore) Changes(shard int, after uint64, limit int, wait time.
 }
 
 // SnapshotShard reads every live key of shard at its current clock, page by page, and returns that position with the keys.
+// It holds the snapshot through the log while it pages, so the vacuum can't pass it however long the paging takes.
 func (store *RemoteStore) SnapshotShard(shard int) (uint64, []SnapshotPair, error) {
+	at, err := store.holdSnapshot(shard, latestPosition)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer store.do(http.MethodPost, "/changes/"+strconv.Itoa(shard)+"/hold?release=1", nil)
+	renewed := time.Now()
 	var pairs []SnapshotPair
 	query := url.Values{}
 	pageSize := store.snapshotPageSize
@@ -59,7 +66,15 @@ func (store *RemoteStore) SnapshotShard(shard int) (uint64, []SnapshotPair, erro
 		pageSize = snapshotPageSize
 	}
 	query.Set("limit", strconv.Itoa(pageSize))
+	query.Set("at", strconv.FormatUint(at, 10))
 	for {
+		time.Sleep(store.snapshotPageDelay)
+		if time.Since(renewed) > resyncHoldTTL/3 {
+			if _, err := store.holdSnapshot(shard, at); err != nil {
+				return 0, nil, err
+			}
+			renewed = time.Now()
+		}
 		var page SnapshotPage
 		body, err := store.do(http.MethodGet, "/changes/"+strconv.Itoa(shard)+"/snapshot?"+query.Encode(), nil)
 		if err == nil {
@@ -78,11 +93,23 @@ func (store *RemoteStore) SnapshotShard(shard int) (uint64, []SnapshotPair, erro
 			pairs = append(pairs, pair)
 		}
 		if !page.More {
-			return page.At, pairs, nil
+			return at, pairs, nil
 		}
-		query.Set("at", strconv.FormatUint(page.At, 10))
 		query.Set("after", page.Next)
 	}
+}
+
+func (store *RemoteStore) holdSnapshot(shard int, at uint64) (uint64, error) {
+	path := "/changes/" + strconv.Itoa(shard) + "/hold"
+	if at != latestPosition {
+		path += "?at=" + strconv.FormatUint(at, 10)
+	}
+	body, err := store.do(http.MethodPost, path, nil)
+	var held HoldResult
+	if err == nil {
+		err = json.Unmarshal(body, &held)
+	}
+	return held.At, err
 }
 
 // FollowShard hands handler every change of shard after position, in order, until ctx ends or handler fails.

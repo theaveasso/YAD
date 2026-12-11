@@ -27,6 +27,7 @@ const (
 	OperationChanges         = "changes"
 	OperationChangesSnapshot = "changes-snapshot"
 	OperationTrimFeed        = "trim-feed"
+	OperationHoldSnapshot    = "hold-snapshot"
 )
 
 type Command struct {
@@ -54,6 +55,8 @@ type Command struct {
 	Limit      int
 	Wait       time.Duration
 	Consumer   string
+	ProposedAt int64
+	Release    bool
 	FeedFloors [shardctrl.NumShards]uint64
 }
 

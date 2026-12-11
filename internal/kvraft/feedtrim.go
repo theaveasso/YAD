@@ -62,17 +62,13 @@ func (server *Server) runFeedTrim(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 		}
-		if !server.IsLeader() {
-			samples = nil
-			continue
-		}
 		clocks, watermarks, floors := server.feedPositions()
 		now := time.Now()
 		samples = append(samples, clockSample{at: now, clocks: clocks})
 		for len(samples) > 1 && now.Sub(samples[1].at) >= retention {
 			samples = samples[1:]
 		}
-		if now.Sub(samples[0].at) < retention {
+		if !server.IsLeader() || now.Sub(samples[0].at) < retention {
 			continue
 		}
 		if proposal, worthIt := feedTrimProposal(samples[0].clocks, watermarks, floors); worthIt {

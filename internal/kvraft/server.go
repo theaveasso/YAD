@@ -11,7 +11,6 @@ import (
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/raft"
-	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 var (
@@ -173,7 +172,10 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 		}
 		return server.readFeed(ctx, command)
 	}
-	shard := shardctrl.ShardOf(command.Key)
+	if command.Operation == OperationHoldSnapshot {
+		command.ProposedAt = time.Now().UnixNano()
+	}
+	shard := commandShard(command)
 	if command.Operation == OperationSnapshotGet {
 		if !server.IsLeader() {
 			return nil, ErrNotLeader

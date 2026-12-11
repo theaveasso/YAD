@@ -38,15 +38,14 @@ func (server *Server) runVersionGC(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 		}
-		if !server.IsLeader() {
-			samples = nil
-			continue
-		}
 		clocks, watermarks, vacuuming := server.shardClocks()
 		now := time.Now()
 		samples = append(samples, clockSample{at: now, clocks: clocks})
 		for len(samples) > 1 && now.Sub(samples[1].at) >= retention {
 			samples = samples[1:]
+		}
+		if !server.IsLeader() {
+			continue
 		}
 		if !vacuuming && now.Sub(lastProposal) < vacuumEvery || now.Sub(samples[0].at) < retention {
 			continue
@@ -69,7 +68,7 @@ func watermarkProposal(oldClocks, watermarks [shardctrl.NumShards]uint64) ([shar
 }
 
 func (server *Server) proposeWatermarks(watermarks [shardctrl.NumShards]uint64) {
-	encoded, err := encodeCommand(Command{Operation: OperationAdvanceWatermark, Watermarks: watermarks})
+	encoded, err := encodeCommand(Command{Operation: OperationAdvanceWatermark, Watermarks: watermarks, ProposedAt: time.Now().UnixNano()})
 	if err != nil {
 		panic(err)
 	}

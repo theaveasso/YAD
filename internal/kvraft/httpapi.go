@@ -42,7 +42,7 @@ func commandFromRequest(request *http.Request, operation string, body []byte) (C
 		command.Key = []byte(query.Get("key"))
 	case operation == OperationCommit:
 		return commitCommand(command, body)
-	case operation == OperationChanges, operation == OperationChangesSnapshot:
+	case operation == OperationChanges, operation == OperationChangesSnapshot, operation == OperationHoldSnapshot:
 		return feedCommand(command, request.PathValue("shard"), query)
 	}
 	return command, nil
@@ -52,7 +52,7 @@ func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, errBadFeedRequest):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
@@ -147,6 +147,9 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	})
 	mux.HandleFunc("GET /changes/{shard}/snapshot", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationChangesSnapshot, nil)
+	})
+	mux.HandleFunc("POST /changes/{shard}/hold", func(response http.ResponseWriter, request *http.Request) {
+		serve(response, request, OperationHoldSnapshot, nil)
 	})
 	registerShardHandlers(mux, server)
 

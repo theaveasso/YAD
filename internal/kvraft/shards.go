@@ -210,6 +210,8 @@ func (server *Server) applyCommand(command Command) applyResult {
 		server.applyAdvanceWatermark(command)
 	case OperationTrimFeed:
 		server.applyTrimFeed(command)
+	case OperationHoldSnapshot:
+		return server.applyHold(command)
 	}
 	return applyResult{requestID: command.RequestID}
 }
@@ -228,7 +230,10 @@ func (server *Server) shardForTransfer(configNum, shard int) (ShardPayload, erro
 	if err != nil {
 		return ShardPayload{}, err
 	}
-	return ShardPayload{Pairs: appliedVersions(pairs, state.clocks()), LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: state.Txn[shard].clone()}, nil
+	txnState := state.Txn[shard].clone()
+	txnState.FeedFloor = max(txnState.FeedFloor, txnState.Watermark)
+	pairs = withoutFeedUpTo(appliedVersions(pairs, state.clocks()), txnState.FeedFloor)
+	return ShardPayload{Pairs: pairs, LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: txnState}, nil
 }
 
 func (server *Server) shardPairs(shard int) ([]kv.KV, error) {
@@ -240,6 +245,17 @@ func (server *Server) shardPairs(shard int) ([]kv.KV, error) {
 	feedStart, feedEnd := feedRange(shard)
 	events, err := server.store.Scan(feedStart, feedEnd)
 	return append(versions, events...), err
+}
+
+func withoutFeedUpTo(pairs []kv.KV, floor uint64) []kv.KV {
+	kept := pairs[:0]
+	for _, pair := range pairs {
+		if _, timestamp, err := parseFeedKey(pair.Key); err == nil && timestamp <= floor {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	return kept
 }
 
 func withoutFeed(pairs []kv.KV) []kv.KV {

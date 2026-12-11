@@ -12,7 +12,7 @@ import (
 
 const maxConsumerNameLength = 64
 
-var errBadFeedRequest = errors.New("kvraft: a change-feed request needs a shard 0..11, numeric after/at/limit/wait, and a consumer name of letters, digits, '-', '_' or '.'")
+var errBadFeedRequest = errors.New("kvraft: a change-feed request needs a shard 0..11, numeric after/at/limit/wait, a consumer name of letters, digits, '-', '_' or '.', and (to hold a snapshot) an X-Client-Id")
 
 func validConsumerName(name string) bool {
 	if len(name) > maxConsumerNameLength {
@@ -43,10 +43,14 @@ func feedCommand(command Command, shardText string, query url.Values) (Command, 
 	limit, limitErr := uintParameter(query, "limit", maxChangesPerRead)
 	command.Limit = int(min(limit, maxChangesPerRead))
 	var afterErr, atErr, waitErr error
-	if command.Operation == OperationChangesSnapshot {
+	switch command.Operation {
+	case OperationChangesSnapshot:
 		command.Key, afterErr = base64.RawURLEncoding.DecodeString(query.Get("after"))
 		command.Snapshot, atErr = uintParameter(query, "at", latestPosition)
-	} else {
+	case OperationHoldSnapshot:
+		command.Snapshot, atErr = uintParameter(query, "at", latestPosition)
+		command.Release = query.Get("release") == "1"
+	default:
 		command.After, afterErr = uintParameter(query, "after", 0)
 		waitMilliseconds, err := uintParameter(query, "wait", uint64(maxChangesWait/time.Millisecond))
 		command.Wait, waitErr = time.Duration(min(waitMilliseconds, uint64(maxChangesWait/time.Millisecond)))*time.Millisecond, err
@@ -58,7 +62,8 @@ func feedCommand(command Command, shardText string, query url.Values) (Command, 
 }
 
 func commandShard(command Command) int {
-	if command.Operation == OperationChanges || command.Operation == OperationChangesSnapshot {
+	switch command.Operation {
+	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot:
 		return command.Shard
 	}
 	return shardctrl.ShardOf(command.Key)

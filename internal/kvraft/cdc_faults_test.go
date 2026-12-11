@@ -20,16 +20,21 @@ const feedTag = "{cdc}"
 
 type slowView struct {
 	*mapView
-	delay *atomic.Int64
+	delay  *atomic.Int64
+	paused *atomic.Bool
 }
 
 func (view slowView) Apply(event ChangeEvent) error {
 	time.Sleep(time.Duration(view.delay.Load()))
+	for view.paused.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
 	return view.mapView.Apply(event)
 }
 
 type feedReport struct {
 	writes, kills, moves, resets int
+	slowResets                   int
 	slowBehindAtMoves            []uint64
 
 	mu       sync.Mutex
@@ -150,7 +155,7 @@ func compareWithDatabase(store *RemoteStore, view *mapView, name string, written
 	})
 }
 
-func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Duration) *feedReport {
+func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Duration, pauseSlow bool) *feedReport {
 	t.Helper()
 	cluster := newShardedCluster(t, options)
 	cluster.unreliable = true
@@ -171,10 +176,11 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	defer stopConsumers()
 	live, slow := newMapView(), newMapView()
 	liveStore, slowStore := newStore(), newStore()
+	slowPaused := &atomic.Bool{}
 	slowDelay := &atomic.Int64{}
 	slowDelay.Store(int64(40 * time.Millisecond))
 	liveRunning := follow(consumers, liveStore, allShards(), live, report)
-	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, slowDelay}, report)
+	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, slowDelay, slowPaused}, report)
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
@@ -193,11 +199,25 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	running.Add(1)
 	go func() {
 		defer running.Done()
-		for range 2 {
+		pauseFor := 2 * options.ChangeRetention
+		for move := range 2 {
+			wait := duration / 3
+			if pauseSlow && move == 0 {
+				wait -= pauseFor
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(duration / 3):
+			case <-time.After(wait):
+			}
+			if pauseSlow && move == 0 {
+				slowPaused.Store(true)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(pauseFor):
+				}
+				time.AfterFunc(pauseFor, func() { slowPaused.Store(false) })
 			}
 			config, _ := cluster.settledAt()
 			target := 1
@@ -228,6 +248,7 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	}
 	cluster.waitSettledWhere(func(shardctrl.Config) bool { return true })
 	slowDelay.Store(0)
+	slowPaused.Store(false)
 
 	checker := newStore()
 	defer checker.Close()
@@ -272,6 +293,7 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 		report.problem("slow consumer of shard %d at %d differs from the late consumer at %d", shard, slowPosition, late.position(shard))
 	}
 	report.resets = live.resets + slow.resets + late.resets
+	report.slowResets = slow.resets
 	t.Logf("%d acknowledged writes, %d events in the {cdc} shard, %d leader kills, %d moves of shard %d (slow consumer behind by %v events at the moves), %d nemesis events, %d resyncs, %d problems",
 		report.writes, late.position(shard), report.kills, report.moves, shard, report.slowBehindAtMoves, len(events), report.resets, report.problemCount())
 	return report
@@ -282,22 +304,31 @@ func feedFaultOptions() ServerOptions {
 }
 
 func TestChangeFeedUnderFaults(t *testing.T) {
-	report := runFeedUnderFaults(t, feedFaultOptions(), 2*nemesisDuration())
+	report := runFeedUnderFaults(t, feedFaultOptions(), 2*nemesisDuration(), false)
 	for _, problem := range report.problems {
 		t.Error(problem)
 	}
 	if report.kills < 2 || report.moves < 2 {
 		t.Errorf("only %d leader kills and %d moves happened during the workload", report.kills, report.moves)
 	}
-	if report.resets != 0 {
-		t.Errorf("%d resyncs: nothing was trimmed, so no consumer should have needed one", report.resets)
+}
+
+func TestChangeFeedTrimsAndResyncsUnderFaults(t *testing.T) {
+	options := feedFaultOptions()
+	options.VersionRetention, options.ChangeRetention = 500*time.Millisecond, time.Second
+	report := runFeedUnderFaults(t, options, 2*nemesisDuration(), true)
+	for _, problem := range report.problems {
+		t.Error(problem)
+	}
+	if report.moves == 0 || report.slowResets == 0 {
+		t.Errorf("%d moves, %d resyncs of the slow consumer: it was paused across a move, past the feed's retention, so it must have resynced", report.moves, report.slowResets)
 	}
 }
 
 func TestChangeFeedCatchesALostMove(t *testing.T) {
 	options := feedFaultOptions()
 	options.dropMovedFeed = true
-	report := runFeedUnderFaults(t, options, nemesisDuration())
+	report := runFeedUnderFaults(t, options, nemesisDuration(), false)
 	if report.moves == 0 {
 		t.Fatal("the shard never moved, so nothing could be dropped")
 	}

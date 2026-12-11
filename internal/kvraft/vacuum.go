@@ -10,8 +10,9 @@ func (server *Server) applyAdvanceWatermark(command Command) {
 		if !server.state.serves(shard) {
 			continue
 		}
-		if watermark > txnState.Watermark {
-			txnState.Watermark = min(watermark, txnState.Clock)
+		txnState.expireHolds(command.ProposedAt)
+		if limit := min(watermark, txnState.Clock, txnState.lowestHold()); limit > txnState.Watermark {
+			txnState.Watermark = limit
 		} else if txnState.VacuumFrom == nil {
 			continue
 		}

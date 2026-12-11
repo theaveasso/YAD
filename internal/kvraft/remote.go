@@ -33,7 +33,8 @@ type RemoteStore struct {
 	mu        sync.Mutex
 	preferred string
 
-	snapshotPageSize int
+	snapshotPageSize  int
+	snapshotPageDelay time.Duration
 }
 
 func NewRemoteStore(addresses []string) *RemoteStore {

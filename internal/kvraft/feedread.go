@@ -14,6 +14,7 @@ const (
 	maxChangesPerRead = 1000
 	maxChangesWait    = time.Second
 	latestPosition    = ^uint64(0)
+	resyncHoldTTL     = 30 * time.Second
 )
 
 var (

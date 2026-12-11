@@ -3,6 +3,7 @@ package kvraft
 import (
 	"bytes"
 	"errors"
+	"maps"
 
 	"github.com/theaveasso/YAD/internal/kv"
 )
@@ -28,12 +29,19 @@ type shardTxnState struct {
 	VacuumFrom []byte
 	VacuumKept bool
 	FeedFloor  uint64
+	Holds      map[uint64]snapshotHold
+}
+
+type snapshotHold struct {
+	At    uint64
+	Until int64
 }
 
 func (txnState shardTxnState) clone() shardTxnState {
 	copied := txnState
 	copied.Outcomes = nil
 	copied.VacuumFrom = bytes.Clone(txnState.VacuumFrom)
+	copied.Holds = maps.Clone(txnState.Holds)
 	for clientID, outcome := range txnState.Outcomes {
 		if copied.Outcomes == nil {
 			copied.Outcomes = map[uint64]CommitOutcome{}
