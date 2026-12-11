@@ -120,6 +120,18 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	}
 	consumerPosition := feedBatch.Clock
 
+	markerBefore, _, err := backup.ReadCurrent(context.Background(), bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("make", "-C", "../..", "restore", "BACKUP="+manifest.ID).CombinedOutput(); err == nil || !strings.Contains(string(output), "refusing to restore") {
+		t.Fatalf("make restore while the cluster runs: %v\n%s", err, output)
+	}
+	if markerAfter, _, _ := backup.ReadCurrent(context.Background(), bucket); markerAfter != markerBefore {
+		t.Fatalf("a refused restore changed the restore marker: %+v -> %+v", markerBefore, markerAfter)
+	}
+	t.Log("make restore while YAD pods and disks exist: refused, restore marker unchanged")
+
 	disasterStarted := time.Now()
 	loseEveryDisk(t)
 	restoreStarted := time.Now()

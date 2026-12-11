@@ -49,31 +49,31 @@
 
 ### Task 1: `internal/backup` — layout, manifest, cut rule, verify, restore request, claims
 **Files:** new `internal/backup/{layout.go,manifest.go,cut.go,verify.go,current.go,claims.go}` + tests.
-- [ ] Tests: `TestCutAcceptsEveryMidMoveState` (pulling+handoff, confirming+handoff, confirming+absent, lagging new owner), `TestCutRefusesNonSimultaneousCaptures` (old owner absent, new owner pulling), `TestCutRefusesTwoServers`, `TestCutRefusesConfigMismatch`, `TestCutRefusesMissingGroup`; `TestVerifyRefuses{MissingManifest,MissingObject,ShaMismatch,WrongFormat,MissingController}`; `TestCurrentGenerationIncrements`; `TestClaimOnce`. FAIL → implement → PASS. Commit.
+- [x] Tests: `TestCutAcceptsEveryMidMoveState` (pulling+handoff, confirming+handoff, confirming+absent, lagging new owner), `TestCutRefusesNonSimultaneousCaptures` (old owner absent, new owner pulling), `TestCutRefusesTwoServers`, `TestCutRefusesConfigMismatch`, `TestCutRefusesMissingGroup`; `TestVerifyRefuses{MissingManifest,MissingObject,ShaMismatch,WrongFormat,MissingController}`; `TestCurrentGenerationIncrements`; `TestClaimOnce`. FAIL → implement → PASS. Commit.
 
 ### Task 2: controller history snapshot + continuous copy
 **Files:** `internal/shardctrl/{history.go,server.go,client.go}`.
-- [ ] Tests: `TestHistoryRoundTrip`, `TestSeededControllerServesItsHistory` (memory persister seeded, Query answers), `TestClientHistoryReadsEveryConfig`, `OnConfig` callback per new config. Commit.
+- [x] Tests: `TestHistoryRoundTrip`, `TestSeededControllerServesItsHistory` (memory persister seeded, Query answers), `TestClientHistoryReadsEveryConfig`, `OnConfig` callback per new config. Commit.
 
 ### Task 3: kvraft freeze / thaw / capture / restore transform
 **Files:** `internal/kvraft/{backup.go,backuphttp.go,protocol.go,shards.go,command.go,forward.go,router.go}`, `internal/raft/protocol.go`.
-- [ ] Tests: `TestFreezeRefusesWritesAndMigration`, `TestFreezeLeavesDuplicateTableAlone`, `TestFreezeNeedsProtocolTwo`, `TestFreezeExpiresByLogTime`, `TestCaptureNeedsItsFreeze`, `TestCaptureClearsFreezes`, `TestPrepareFullRestoreJumpsClocks` (410 for old cursor, snapshot_too_old for old snapshot, second generation above the first), `TestInspectSnapshot`; router retries a frozen write. Commit.
+- [x] Tests: `TestFreezeRefusesWritesAndMigration`, `TestFreezeLeavesDuplicateTableAlone`, `TestFreezeNeedsProtocolTwo`, `TestFreezeExpiresByLogTime`, `TestCaptureNeedsItsFreeze`, `TestCaptureClearsFreezes`, `TestPrepareFullRestoreJumpsClocks` (410 for old cursor, snapshot_too_old for old snapshot, second generation above the first), `TestInspectSnapshot`; router retries a frozen write. Commit.
 
 ### Task 4: coordinator
 **Files:** `internal/backup/coordinator.go`, `internal/kvraft/backupclient.go` (HTTP group client).
-- [ ] Tests (fakes): freeze failure thaws everyone and writes nothing; controller groups changed → abort; manifest written last; HTTP group client against a real kvraft handler. Commit.
+- [x] Tests (fakes): freeze failure thaws everyone and writes nothing; controller groups changed → abort; manifest written last; HTTP group client against a real kvraft handler. Commit.
 
 ### Task 5: yad-server: incarnation, restore at start, admin endpoint, restore tool
 **Files:** `cmd/yad-server/{restore.go,incarnation.go,backupadmin.go,restoretool.go,archive.go,main.go,controller.go}`.
-- [ ] Tests: fresh start + claim; second start with claim waits; stale incarnation refused; S3 down with data starts; controller seeded; tool refuses live cluster / bad backup. Commit.
+- [x] Tests: fresh start + claim; second start with claim waits; stale incarnation refused; S3 down with data starts; controller seeded; tool refuses live cluster / bad backup. Commit.
 
 ### Task 6: process test (full restore)
 **Files:** `cmd/yad-server/full_restore_cluster_test.go`.
-- [ ] As decision 15; negative controls (manifest missing a group object refused; restore without controller object refused). Commit.
+- [x] As decision 15; negative controls (manifest missing a group object refused; restore without controller object refused). Commit.
 
 ### Task 7: scripts, Makefile, e2e
 **Files:** `scripts/{backup.sh,restore.sh}`, `Makefile`, `deploy/e2e/backup_restore_test.go`, `deploy/e2e/restore_test.go` (prefix-aware).
-- [ ] `make down && make up` from zero; `go test -tags e2e ./deploy/e2e`. Commit.
+- [x] `make down && make up` from zero; `go test -tags e2e ./deploy/e2e`. Commit.
 
 ### Task 8: docs
-- [ ] README section, journal `docs/journal/ch-m9d-full-restore.md`, post draft part 14. Commit + push, CI green.
+- [x] README section, journal `docs/journal/ch-m9d-full-restore.md`, post draft part 14. Commit + push, CI green.

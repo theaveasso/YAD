@@ -17,6 +17,8 @@ Kubernetes deployment built from code. Standard library only.
 | M8 | MVCC versions and single-shard transactions: snapshot isolation with first-committer-wins, an optional serializable check, a write-skew demo |
 | M9a | A change stream (CDC): every committed write is an event in a gap-free, per-shard feed that consumers follow and resync from a snapshot |
 | M9b | Linearizable reads without a log entry: ReadIndex, leader leases with an explicit clock-drift bound, and follower reads |
+| M9c | Range scans in transactions; `serializable` catches phantoms; a serializability checker |
+| M9d | Consistent backups of the whole cluster to S3, and a full restore when every disk (every group and the controller) is gone |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -376,8 +378,8 @@ The default stays `snapshot`, so the snapshot-isolation demos keep working.
 | `POST /txn/commit-ranged` | a commit that also carries `"ranges":[{"start":base64,"end":base64}]`, the ranges a serializable transaction scanned (a scan cut short by its limit covers only up to its last key). A server older than M9c answers 404 here instead of committing without the ranges |
 
 **Rolling upgrades.** Every Raft follower reports the protocol level of its build
-in its AppendEntries replies. Once every replica of a group reports level 1, the
-leader writes `raise-protocol` into the log; `GET /status` shows `"protocol":1`.
+in its AppendEntries replies. Once every replica of a group reports its level, the
+leader writes `raise-protocol` into the log; `GET /status` shows it (`"protocol":2` since M9d: 1 = ranged commits, 2 = backup freezes).
 Until then a ranged commit gets 503 (clients retry), and one already in the log
 aborts with `ranges_not_enabled` on every replica. So `make up` over a running
 cluster is safe; going back to an older build after the raise is not (use
@@ -394,6 +396,61 @@ aborts with `validation_too_long`. Metrics: `yad_txn_aborts_total{reason="read_r
 panel "Serializable range checks". `internal/serialcheck` checks a history for
 serializability (a cycle in Adya's serialization graph); the tests run seeded
 random histories through it.
+
+### Backups and full-cluster restore
+
+M5 rebuilds **one** lost disk from S3. If every disk is lost (every group and the
+controller), every node restores and then waits for a leader that never comes.
+M9d adds backups of the whole cluster and a restore that starts it again.
+
+```sh
+make backup                       # prints the manifest: {"id":"backup-20261212T…",…}
+make list-backups
+# disaster: every YAD pod and disk gone, Floci (the bucket) still there
+kubectl --context kind-yad scale statefulset -l app.kubernetes.io/name=yad --replicas=0
+kubectl --context kind-yad delete $(kubectl --context kind-yad get pvc -o name | grep data-yad-)
+make restore BACKUP=backup-20261212T…
+```
+
+**A backup is one consistent cut.** `POST /admin/backup` (internal token) on any
+data pod freezes every group through its Raft log, and only once every group is
+frozen does it copy each group's state machine and the controller's whole config
+history. Then it thaws the groups and writes `backups/<id>/groups/<g>.snap`,
+`backups/<id>/controller.snap` and, last, `backups/<id>/manifest.json` (size and
+SHA-256 of every object). While a group is frozen its writes wait in the router
+and are retried (tens to a few hundred ms; a pause longer than the router's 2 s
+retry budget would show up as 503s). A shard caught in the middle of a move
+is backed up mid-move and finishes moving after the restore.
+
+**A restore starts a new incarnation.** `make restore` checks every object (SHA-256,
+storage format, protocol, every shard held by exactly one group, the groups' configs
+match the controller's), refuses while any YAD pod or disk exists, writes
+`restore/current.json` and scales the StatefulSets back up. Each node with an empty
+disk claims its one fresh start, seeds from its group's object and may vote at once
+(every replica starts from the same bytes). A node that loses its disk again later
+waits for the leader as in M5. A disk from before the restore refuses to start.
+
+| What | After a restore |
+|---|---|
+| Writes acknowledged before the backup | all there |
+| Writes after the backup | **lost** (RPO = time since the last `make backup`) |
+| Change-feed consumers | `410` once, then resync from a snapshot (positions of the lost timeline never become valid again) |
+| Open transactions | `snapshot_too_old` |
+| Snapshots and markers | under `restores/<restore id>/…`; the old ones stay untouched |
+
+| Server flag (a tool: runs, then exits) | Meaning |
+|---|---|
+| `--list-backups` | finished backups (those with a manifest) |
+| `--verify-backup <id>` | download and check every object |
+| `--restore-from-s3 <id>` | verify, refuse if a node of the backup still answers, make it the next incarnation |
+
+From the host, `--restore-from-s3` can't reach pods inside kind, so it can't see a
+running cluster there; use `make restore`, which refuses while YAD pods or PVCs exist.
+
+Backups need every replica of every group on this build (protocol level 2, shown in
+`/status`). Each new controller config is also copied to
+`<prefix>controller/configs/<num, 10 digits>.json`. Restoring only the controller while keeping
+the groups' newer writes is not supported.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you

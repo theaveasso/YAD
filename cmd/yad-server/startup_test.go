@@ -165,6 +165,14 @@ func TestSeedRefusesAChangedObject(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
 		t.Fatalf("seed from a changed object: %v, want a SHA-256 refusal", err)
 	}
+	if err := store.Put(context.Background(), backup.GroupKey("test-1", 1), []byte("group-1")); err != nil {
+		t.Fatal(err)
+	}
+	persister := raft.NewMemoryPersister()
+	startNode(t, store, t.TempDir(), persister, testGroupMember(0, nil))
+	if waitsForLeader(t, persister) {
+		t.Fatal("after a refused seed, the next start waits for a leader: the refused attempt used up the node's fresh start")
+	}
 }
 
 func TestGroupMissingFromTheBackupStartsNew(t *testing.T) {
