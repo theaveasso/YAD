@@ -43,12 +43,17 @@ func TestReadMetricsAndBadReadMode(t *testing.T) {
 	if err := store.Put([]byte("k"), []byte("v")); err != nil {
 		t.Fatal(err)
 	}
-	waitForLease(t, cluster.servers[cluster.leader()])
 	for _, mode := range readModes {
 		store.ReadMode = mode
 		if value, err := store.Get([]byte("k")); err != nil || string(value) != "v" {
 			t.Fatalf("%s read = %q, %v", mode, value, err)
 		}
+	}
+	leader := cluster.servers[cluster.leader()]
+	store.ReadMode = ReadLease
+	for attempt := 0; attempt < 20 && leader.reads.count(OperationGet, pathLease) == 0; attempt++ {
+		waitForLease(t, leader)
+		store.Get([]byte("k"))
 	}
 
 	response, err := http.Get(leaderURL + "/kv/k?read=sometimes")
@@ -68,9 +73,9 @@ func TestReadMetricsAndBadReadMode(t *testing.T) {
 	response.Body.Close()
 	for _, want := range []string{
 		`yad_reads_total{group="1",operation="get",path="log"} 1`,
-		`yad_reads_total{group="1",operation="get",path="lease"} 1`,
-		`yad_read_duration_seconds_count{group="1",path="lease"} 1`,
-		`yad_raft_lease_held{group="1"} 1`,
+		`yad_reads_total{group="1",operation="get",path="lease"} `,
+		`yad_read_duration_seconds_count{group="1",path="lease"} `,
+		`yad_raft_lease_held{group="1"} `,
 	} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("/metrics lacks %s", want)

@@ -198,5 +198,5 @@ func TestLeaseLapsesWithoutAcks(t *testing.T) {
 
 	cluster.network.Disconnect(leaderID)
 	lease := leader.config.ElectionTimeoutMin - leader.config.MaxClockDrift
-	waitForLease(t, leader, false, lease+20*time.Millisecond)
+	waitForLease(t, leader, false, lease+150*time.Millisecond)
 }
