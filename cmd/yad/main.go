@@ -2,11 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
@@ -38,7 +40,9 @@ func main() {
 	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm | remote")
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
 	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
-	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew")
+	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | cdc")
+	watch := flag.String("watch", "", "with --engine remote: print the change feed of shards (all, or e.g. 3,5) until Ctrl-C")
+	from := flag.String("from", "now", "with --watch: start at now, snapshot (print the keys first), or after a position")
 	flag.Parse()
 
 	store, err := openStore(*engineName, *dataDir, *addresses)
@@ -53,19 +57,45 @@ func main() {
 	if isRemote {
 		begin = remoteBegin(remote)
 	}
-	if *demo != "" {
-		if *demo != "write-skew" || !isRemote {
-			fmt.Fprintln(os.Stderr, "yad: --demo write-skew needs --engine remote")
-			os.Exit(2)
-		}
-		if err := runWriteSkewDemo(beginWith(remote), os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "yad:", err)
-			os.Exit(1)
-		}
+	if (*demo != "" || *watch != "") && !isRemote {
+		fmt.Fprintln(os.Stderr, "yad: --demo and --watch need --engine remote")
+		os.Exit(2)
+	}
+	if *watch != "" {
+		exitOn(watchFeed(remote, *watch, *from))
 		return
+	}
+	switch *demo {
+	case "":
+	case "write-skew":
+		exitOn(runWriteSkewDemo(beginWith(remote), os.Stdout))
+		return
+	case "cdc":
+		exitOn(runCDCDemo(remote, os.Stdout))
+		return
+	default:
+		fmt.Fprintln(os.Stderr, "yad: --demo wants write-skew or cdc")
+		os.Exit(2)
 	}
 	fmt.Printf("yad (%s engine). Type 'help' for commands.\n", *engineName)
 	runShellWith(store, begin, os.Stdin, os.Stdout)
+}
+
+func exitOn(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "yad:", err)
+		os.Exit(1)
+	}
+}
+
+func watchFeed(store *kvraft.RemoteStore, shardsText, from string) error {
+	shards, err := parseShards(shardsText)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return runWatch(ctx, store, shards, from, &lockedWriter{writer: os.Stdout})
 }
 
 func openStore(engineName, dataDir, addresses string) (kv.Store, error) {
