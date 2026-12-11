@@ -116,6 +116,7 @@ type tallyTransport struct {
 	mu        sync.Mutex
 	appends   map[int]int
 	snapshots int
+	rejecting int
 }
 
 func (transport *tallyTransport) RequestVote(ctx context.Context, peerID int, args RequestVoteArgs) (RequestVoteReply, error) {
@@ -127,7 +128,7 @@ func (transport *tallyTransport) AppendEntries(ctx context.Context, peerID int, 
 	transport.appends[peerID]++
 	transport.mu.Unlock()
 	time.Sleep(2 * time.Millisecond)
-	return AppendEntriesReply{Term: args.Term, Success: true}, nil
+	return AppendEntriesReply{Term: args.Term, Success: peerID != transport.rejecting}, nil
 }
 
 func (transport *tallyTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
@@ -143,7 +144,7 @@ func (transport *tallyTransport) ReadIndex(ctx context.Context, peerID int, args
 }
 
 func TestConcurrentReadIndexCallsShareRounds(t *testing.T) {
-	transport := &tallyTransport{appends: map[int]int{}}
+	transport := &tallyTransport{appends: map[int]int{}, rejecting: -1}
 	node := leaderWithCommitted(NewMemoryPersister(), 5)
 	node.transport = transport
 	node.Snapshot(4, []byte("state-up-to-4"))
@@ -175,5 +176,33 @@ func TestConcurrentReadIndexCallsShareRounds(t *testing.T) {
 		if sent > callers/4 {
 			t.Errorf("peer %d got %d AppendEntries for %d concurrent reads: rounds are not shared", peerID, sent, callers)
 		}
+	}
+}
+
+func TestRejectedReadHeartbeatsLeaveTheFollowersNextIndexAlone(t *testing.T) {
+	transport := &tallyTransport{appends: map[int]int{}, rejecting: 2}
+	node := leaderWithCommitted(NewMemoryPersister(), 5)
+	node.transport = transport
+	node.becomeLeader()
+	node.nextIndex[2] = 4
+
+	for range 10 {
+		if _, err := readIndexWithin(node, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(time.Second)
+	node.mu.Lock()
+	for node.ackedRound[2] < node.readRound && time.Now().Before(deadline) {
+		node.mu.Unlock()
+		time.Sleep(time.Millisecond)
+		node.mu.Lock()
+	}
+	defer node.mu.Unlock()
+	if node.ackedRound[2] < node.readRound {
+		t.Errorf("a rejecting follower's reply did not count as an ack of the round (acked %d, round %d)", node.ackedRound[2], node.readRound)
+	}
+	if node.nextIndex[2] != 4 {
+		t.Fatalf("10 read rounds moved a rejecting follower's nextIndex from 4 to %d: read rounds must leave catching up to replication", node.nextIndex[2])
 	}
 }

@@ -111,7 +111,8 @@ type Config struct {
 	// Clock replaces time.Now (tests inject a clock that lies).
 	Clock func() time.Time
 
-	skipVotePromise bool
+	// UnsafeSkipVotePromise lets a voter grant votes right after hearing from a leader; it breaks leases and exists for negative-control tests.
+	UnsafeSkipVotePromise bool
 }
 
 func DefaultConfig(id int, peers []int) Config {

@@ -93,6 +93,7 @@ type liarClock struct {
 	mu       sync.Mutex
 	frozen   bool
 	frozenAt time.Time
+	ahead    time.Duration
 }
 
 func (clock *liarClock) Now() time.Time {
@@ -101,7 +102,13 @@ func (clock *liarClock) Now() time.Time {
 	if clock.frozen {
 		return clock.frozenAt
 	}
-	return time.Now()
+	return time.Now().Add(clock.ahead)
+}
+
+func (clock *liarClock) jump(by time.Duration) {
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	clock.ahead += by
 }
 
 func (clock *liarClock) freeze() {
@@ -175,6 +182,57 @@ func TestLeaseReadIsStaleWhenTheClockLies(t *testing.T) {
 	t.Run("lease, honest clock: no stale value", func(t *testing.T) {
 		if value, err := readAfterTheLeaderIsCutOff(t, ReadLease, false); err == nil {
 			t.Fatalf("got %q: the lease should have run out before the new leader was elected", value)
+		}
+	})
+}
+
+func leaseReadAfterAnEarlyElection(t *testing.T, keepVotePromise bool) (string, error) {
+	t.Helper()
+	clocks := map[int]*liarClock{0: {}, 1: {}, 2: {}}
+	cluster := newTestClusterConfigured(t, 3, ServerOptions{}, func(config *raft.Config) {
+		config.Clock = clocks[config.ID].Now
+		config.ElectionTimeoutMin, config.ElectionTimeoutMax = time.Second, 2*time.Second
+		config.UnsafeSkipVotePromise = !keepVotePromise
+	})
+	key := []byte("k")
+	if err := NewClerk(cluster.currentServers).Put(key, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	oldLeaderID := cluster.leader()
+	oldLeader := cluster.servers[oldLeaderID]
+	waitForLease(t, oldLeader)
+	var others []int
+	for _, id := range cluster.peers {
+		if id != oldLeaderID {
+			others = append(others, id)
+		}
+	}
+	challengerID := others[0]
+	cluster.network.Partition([]int{oldLeaderID}, others)
+	clocks[challengerID].jump(10 * time.Second)
+
+	majority := NewClerk(func() []*Server { return []*Server{cluster.servers[others[0]], cluster.servers[others[1]]} })
+	if err := majority.Put(key, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	heldWhenTheNewValueCommitted := oldLeader.node.HoldsLease()
+	value, err := readWith(oldLeader, ReadLease, string(key))
+	t.Logf("vote promise kept: %v; old leader held its lease when \"new\" committed: %v; lease read on it: %q, %v", keepVotePromise, heldWhenTheNewValueCommitted, value, err)
+	if keepVotePromise && heldWhenTheNewValueCommitted {
+		t.Fatal("a new leader committed while the old one still held its lease, with the vote promise kept")
+	}
+	return value, err
+}
+
+func TestLeaseReadIsStaleWithoutTheVotePromise(t *testing.T) {
+	t.Run("promise dropped: stale", func(t *testing.T) {
+		if value, err := leaseReadAfterAnEarlyElection(t, false); err != nil || value != "old" {
+			t.Fatalf("got %q, %v; want the stale \"old\": without the promise a voter elects a challenger while the old leader's lease runs", value, err)
+		}
+	})
+	t.Run("promise kept: no stale value", func(t *testing.T) {
+		if value, err := leaseReadAfterAnEarlyElection(t, true); err == nil {
+			t.Fatalf("got %q: the old leader answered from a lease after a new leader was elected", value)
 		}
 	})
 }

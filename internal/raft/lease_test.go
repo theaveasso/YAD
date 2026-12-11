@@ -205,7 +205,7 @@ func electWhileTheLeaseIsHeld(t *testing.T, skipVotePromise bool) (otherLeaderCo
 	t.Helper()
 	cluster := newConfiguredTestCluster(t, 3, func(config *Config) {
 		config.ElectionTimeoutMin, config.ElectionTimeoutMax = time.Second, 2*time.Second
-		config.skipVotePromise = skipVotePromise
+		config.UnsafeSkipVotePromise = skipVotePromise
 	})
 	leaderID := cluster.checkOneLeader()
 	cluster.one("before", 3)

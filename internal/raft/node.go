@@ -346,7 +346,7 @@ func (node *Node) candidateLogUpToDate(args RequestVoteArgs) bool {
 }
 
 func (node *Node) heardFromLeaderRecently() bool {
-	return !node.config.skipVotePromise && node.now().Sub(node.lastLeaderContact) < node.config.ElectionTimeoutMin
+	return !node.config.UnsafeSkipVotePromise && node.now().Sub(node.lastLeaderContact) < node.config.ElectionTimeoutMin
 }
 
 func (node *Node) grantPreVote(args RequestVoteArgs) bool {

@@ -126,7 +126,14 @@ func (node *Node) sendReadHeartbeat(peerID int, round uint64) {
 	}
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	node.handleAppendEntriesReply(peerID, args, reply, sent)
+	if reply.Success || reply.Term > node.currentTerm {
+		node.handleAppendEntriesReply(peerID, args, reply, sent)
+		return
+	}
+	if node.role == Leader && node.currentTerm == args.Term {
+		node.lastReply[peerID] = node.now()
+		node.noteAck(peerID, sent)
+	}
 }
 
 func (node *Node) roundAcked(round uint64) bool {
