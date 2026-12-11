@@ -25,7 +25,7 @@ const (
 
 var (
 	ErrCrossShard     = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
-	ErrBadCommit      = errors.New("kvraft: a commit needs a valid shard, at least one write and isolation snapshot or serializable")
+	ErrBadCommit      = errors.New("kvraft: a commit needs a valid shard, at least one write, isolation snapshot or serializable, and a client ID")
 	ErrSnapshotAhead  = errors.New("kvraft: this node has not applied that snapshot yet")
 	ErrSnapshotTooOld = errors.New("kvraft: snapshot too old, its versions were vacuumed")
 	errStaleRequest   = errors.New("kvraft: a newer request from this client was already applied")
@@ -79,6 +79,9 @@ func checkSingleShard(command Command) error {
 		if shardctrl.ShardOf(key) != command.Shard {
 			return ErrCrossShard
 		}
+	}
+	if command.ClientID == 0 {
+		return ErrBadCommit
 	}
 	return nil
 }

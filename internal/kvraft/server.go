@@ -93,6 +93,11 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if server.options.VacuumEvery <= 0 {
 		server.options.VacuumEvery = defaultVacuumEvery
 	}
+	if snapshot, err := persister.ReadSnapshot(); err == nil && len(snapshot) == 0 {
+		if err := wipeStore(store); err != nil {
+			panic(err)
+		}
+	}
 	server.stopGC = make(chan struct{})
 	go server.runVersionGC(server.stopGC)
 	if options.Controller != nil {

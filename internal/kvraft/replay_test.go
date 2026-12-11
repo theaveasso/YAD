@@ -64,6 +64,7 @@ func TestMalformedCommitsAreRefusedNotApplied(t *testing.T) {
 		"no writes":          {Operation: OperationCommit, Shard: taggedShard(), Reads: [][]byte{key}},
 		"unknown isolation":  {Operation: OperationCommit, Shard: taggedShard(), Isolation: "serialisable", Writes: []TxnWrite{{Key: key, Value: []byte("1")}}},
 		"negative shard":     {Operation: OperationCommit, Shard: -1},
+		"no client ID":       {Operation: OperationCommit, Shard: taggedShard(), Writes: []TxnWrite{{Key: key, Value: []byte("1")}}},
 	} {
 		if result := server.applyCommand(command); result.err == nil {
 			t.Errorf("%s: applied, want refused", name)

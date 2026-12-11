@@ -169,6 +169,11 @@ func run(settings nodeSettings) error {
 	if err != nil {
 		return err
 	}
+	if snapshot, err := persister.ReadSnapshot(); err == nil && len(snapshot) > 0 {
+		if err := kvraft.CheckSnapshot(snapshot); err != nil {
+			return fmt.Errorf("the Raft snapshot in %s can't be used: %w", dataDir, err)
+		}
+	}
 	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group}
 	if settings.controller != "" {
 		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")

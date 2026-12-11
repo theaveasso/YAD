@@ -91,6 +91,11 @@ func (s *Store) First(start, end []byte) (kv.KV, bool, error) {
 	return kv.KV{Key: []byte(smallest), Value: bytes.Clone(s.data[smallest])}, true, nil
 }
 
+func (s *Store) ScanLimit(start, end []byte, limit int) ([]kv.KV, error) {
+	pairs, err := s.Scan(start, end)
+	return pairs[:min(len(pairs), limit)], err
+}
+
 func (s *Store) Close() error { return nil }
 
 var _ kv.Store = (*Store)(nil)

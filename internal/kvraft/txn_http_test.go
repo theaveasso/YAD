@@ -2,6 +2,9 @@ package kvraft
 
 import (
 	"errors"
+	"io"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +189,19 @@ func TestOldSnapshotsAreVacuumed(t *testing.T) {
 			t.Fatalf("after 3 s: old snapshot read %v, %d versions of {gc}k; want snapshot too old and 1 version", err, versionsOf())
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestCommitWithoutAClientIDIsRefused(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	body := `{"shard":` + strconv.Itoa(shardctrl.ShardOf([]byte("{c}k"))) + `,"snapshot":0,"writes":[{"key":"{c}k","value":"1"}]}`
+	response, err := http.Post(cluster.urls[cluster.leader()]+"/txn/commit", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("commit without X-Client-Id: %d %s, want 400 (a retry could apply it twice)", response.StatusCode, answer)
 	}
 }

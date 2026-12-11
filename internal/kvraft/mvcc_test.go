@@ -46,8 +46,8 @@ func TestVersionEncodingRoundTrip(t *testing.T) {
 		value     []byte
 		tombstone bool
 	}{{[]byte("hello"), false}, {[]byte{}, false}, {nil, true}} {
-		value, tombstone := decodeVersion(encodeVersion(testCase.value, testCase.tombstone))
-		if tombstone != testCase.tombstone || !bytes.Equal(value, testCase.value) {
+		value, tombstone, err := decodeVersion(encodeVersion(testCase.value, testCase.tombstone))
+		if err != nil || tombstone != testCase.tombstone || !bytes.Equal(value, testCase.value) {
 			t.Fatalf("round trip of %q/%v = %q/%v", testCase.value, testCase.tombstone, value, tombstone)
 		}
 	}

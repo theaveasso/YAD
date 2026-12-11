@@ -270,6 +270,11 @@ func (db *DB) Scan(start, end []byte) ([]kv.KV, error) {
 }
 
 // First returns the smallest live key in [start, end); a nil end means no upper bound.
+// ScanLimit is Scan that stops after limit pairs.
+func (db *DB) ScanLimit(start, end []byte, limit int) ([]kv.KV, error) {
+	return db.scan(start, end, limit)
+}
+
 func (db *DB) First(start, end []byte) (kv.KV, bool, error) {
 	pairs, err := db.scan(start, end, 1)
 	if err != nil || len(pairs) == 0 {

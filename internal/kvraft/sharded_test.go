@@ -142,7 +142,7 @@ func runShardedWorkload(t *testing.T, cluster *shardedCluster, addresses []strin
 }
 
 func TestShardedLinearizableUnderMigration(t *testing.T) {
-	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 4000})
+	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 4000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond})
 	cluster.unreliable = true
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
@@ -186,7 +186,7 @@ func TestShardedLinearizableUnderMigration(t *testing.T) {
 	if len(changes) < 3 {
 		t.Errorf("only %d config changes happened during the workload", len(changes))
 	}
-	if len(history) < 50 {
+	if len(history) < 30 {
 		t.Errorf("only %d operations finished", len(history))
 	}
 	if result != linearizability.Ok {

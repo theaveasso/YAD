@@ -3,13 +3,17 @@ package kvraft
 import (
 	"bytes"
 	"encoding/gob"
+	"fmt"
 
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
+const storageFormat = 8
+
 type storeSnapshot struct {
-	Pairs []kv.KV
-	State groupState
+	Format int
+	Pairs  []kv.KV
+	State  groupState
 }
 
 func encodeSnapshot(store kv.Store, state groupState) ([]byte, error) {
@@ -19,15 +23,26 @@ func encodeSnapshot(store kv.Store, state groupState) ([]byte, error) {
 	}
 	pairs = appliedVersions(pairs, state.clocks())
 	var buffer bytes.Buffer
-	if err := gob.NewEncoder(&buffer).Encode(storeSnapshot{Pairs: pairs, State: state}); err != nil {
+	if err := gob.NewEncoder(&buffer).Encode(storeSnapshot{Format: storageFormat, Pairs: pairs, State: state}); err != nil {
 		return nil, err
 	}
 	return buffer.Bytes(), nil
 }
 
-func restoreSnapshot(store kv.Store, data []byte) (groupState, error) {
+func decodeStoreSnapshot(data []byte) (storeSnapshot, error) {
 	var snapshot storeSnapshot
 	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&snapshot); err != nil {
+		return snapshot, err
+	}
+	if snapshot.Format != storageFormat {
+		return snapshot, fmt.Errorf("%w: snapshot format %d, this server reads %d", ErrStorageFormat, snapshot.Format, storageFormat)
+	}
+	return snapshot, nil
+}
+
+func restoreSnapshot(store kv.Store, data []byte) (groupState, error) {
+	snapshot, err := decodeStoreSnapshot(data)
+	if err != nil {
 		return groupState{}, err
 	}
 	existing, err := store.Scan(nil, nil)
@@ -60,8 +75,20 @@ func restoreSnapshot(store kv.Store, data []byte) (groupState, error) {
 	return snapshot.State, nil
 }
 
-// CheckSnapshot reports whether data decodes as a store snapshot.
+// CheckSnapshot reports whether data decodes as a store snapshot in this version's storage format.
 func CheckSnapshot(data []byte) error {
-	var snapshot storeSnapshot
-	return gob.NewDecoder(bytes.NewReader(data)).Decode(&snapshot)
+	_, err := decodeStoreSnapshot(data)
+	return err
+}
+
+func wipeStore(store kv.Store) error {
+	pairs, err := store.Scan(nil, nil)
+	if err != nil || len(pairs) == 0 {
+		return err
+	}
+	keys := make([][]byte, 0, len(pairs))
+	for _, pair := range pairs {
+		keys = append(keys, pair.Key)
+	}
+	return writeAll(store, nil, keys)
 }

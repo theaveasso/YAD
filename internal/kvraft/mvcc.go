@@ -1,8 +1,20 @@
 package kvraft
 
 import (
+	"bytes"
+	"errors"
+
 	"github.com/theaveasso/YAD/internal/kv"
 )
+
+// ErrStorageFormat means stored data or a snapshot was written by an older, incompatible YAD.
+var ErrStorageFormat = errors.New("kvraft: data is not in the M8 storage format (written by an older YAD?); start from an empty disk")
+
+const vacuumChunk = 1024
+
+type limitScanner interface {
+	ScanLimit(start, end []byte, limit int) ([]kv.KV, error)
+}
 
 const (
 	versionValue     byte = 1
@@ -10,14 +22,17 @@ const (
 )
 
 type shardTxnState struct {
-	Clock     uint64
-	Watermark uint64
-	Outcomes  map[uint64]CommitOutcome
+	Clock      uint64
+	Watermark  uint64
+	Outcomes   map[uint64]CommitOutcome
+	VacuumFrom []byte
+	VacuumKept bool
 }
 
 func (txnState shardTxnState) clone() shardTxnState {
 	copied := txnState
 	copied.Outcomes = nil
+	copied.VacuumFrom = bytes.Clone(txnState.VacuumFrom)
 	for clientID, outcome := range txnState.Outcomes {
 		if copied.Outcomes == nil {
 			copied.Outcomes = map[uint64]CommitOutcome{}
@@ -38,11 +53,22 @@ func encodeVersion(value []byte, tombstone bool) []byte {
 	return append([]byte{versionValue}, value...)
 }
 
-func decodeVersion(stored []byte) (value []byte, tombstone bool) {
-	if len(stored) == 0 || stored[0] == versionTombstone {
-		return nil, true
+func decodeVersion(stored []byte) (value []byte, tombstone bool, err error) {
+	switch {
+	case len(stored) == 1 && stored[0] == versionTombstone:
+		return nil, true, nil
+	case len(stored) >= 1 && stored[0] == versionValue:
+		return stored[1:], false, nil
 	}
-	return stored[1:], false
+	return nil, false, ErrStorageFormat
+}
+
+func scanLimit(store kv.Store, start, end []byte, limit int) ([]kv.KV, error) {
+	if scanner, ok := store.(limitScanner); ok {
+		return scanner.ScanLimit(start, end, limit)
+	}
+	pairs, err := store.Scan(start, end)
+	return pairs[:min(len(pairs), limit)], err
 }
 
 func keyVersionsEnd(shard int, userKey []byte) []byte {
@@ -69,7 +95,10 @@ func (server *Server) visibleVersion(shard int, key []byte, snapshot uint64) (va
 	if err != nil {
 		return nil, 0, false, err
 	}
-	value, tombstone := decodeVersion(pair.Value)
+	value, tombstone, err := decodeVersion(pair.Value)
+	if err != nil {
+		return nil, 0, false, err
+	}
 	return value, commitTs, !tombstone, nil
 }
 

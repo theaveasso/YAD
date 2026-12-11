@@ -241,19 +241,25 @@ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo write-skew
 | `snapshot` (default) | a key it **writes** got a newer version after its snapshot (`write_conflict`: first committer wins) | both commit: nobody is on call (**write skew**) |
 | `serializable` | also: a key it **read** got a newer version after its snapshot (`read_conflict`) | the second one aborts: one doctor stays on call |
 
+Isolation is chosen per transaction, so the `serializable` guarantee holds only when
+**every** transaction that writes those keys uses it: a serializable alice and a
+snapshot-isolation bob can still write skew.
+
 | HTTP | What it does |
 |---|---|
 | `POST /txn/begin?key=K` | goes through the log; answers `{"shard":S,"snapshot":T}` |
 | `GET /kv/K?shard=S&snapshot=T` | the newest version of K at or before T (410 if T is older than the vacuum watermark) |
-| `POST /txn/commit` | `{"shard","snapshot","isolation","reads":[...],"writes":[{"key","value","delete"}]}` → `{"committed":true,"commitTs":N}` or `{"committed":false,"reason":"write_conflict"}` |
+| `POST /txn/commit` (needs `X-Client-Id`, so a retry is applied once) | `{"shard","snapshot","isolation","reads":[...],"writes":[{"key","value","delete"}]}` → `{"committed":true,"commitTs":N}` or `{"committed":false,"reason":"write_conflict"}` |
 
 Old versions are vacuumed: every 5 s the leader proposes a watermark (the shard
-clock of 30 s ago), and versions no snapshot can read any more are deleted, so a
-transaction has 30 s. Metrics: `yad_txn_commits_total`, `yad_txn_aborts_total{reason}`,
+clock of 30 s ago), and versions no snapshot can read any more are deleted, at most
+1024 stored versions per shard per log entry, so a transaction has 30 s. Metrics: `yad_txn_commits_total`, `yad_txn_aborts_total{reason}`,
 `yad_mvcc_versions_vacuumed_total`; dashboard panel "Transactions per second".
 `TestE2EBankTransfersSurviveLeaderKill` moves money between 8 accounts for 40 s
 and deletes the owning group's leader pod halfway: every audit sees the same total.
-An M7 cluster's data has no version headers, so move to M8 with `make down && make up`.
+An M7 cluster's data has no version headers and keys with `{braces}` hash to a
+different shard, so move to M8 with `make down && make up`. An M8 server refuses to
+start on an M7 Raft snapshot (`ErrStorageFormat`) instead of misreading it.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you

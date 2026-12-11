@@ -7,11 +7,15 @@ import (
 func (server *Server) applyAdvanceWatermark(command Command) {
 	for shard, watermark := range command.Watermarks {
 		txnState := &server.state.Txn[shard]
-		if !server.state.serves(shard) || watermark <= txnState.Watermark {
+		if !server.state.serves(shard) {
 			continue
 		}
-		txnState.Watermark = min(watermark, txnState.Clock)
-		removed, err := server.vacuumShard(shard, txnState.Watermark)
+		if watermark > txnState.Watermark {
+			txnState.Watermark = min(watermark, txnState.Clock)
+		} else if txnState.VacuumFrom == nil {
+			continue
+		}
+		removed, err := server.vacuumNextChunk(shard)
 		if err != nil {
 			panic(err)
 		}
@@ -19,15 +23,24 @@ func (server *Server) applyAdvanceWatermark(command Command) {
 	}
 }
 
-func (server *Server) vacuumShard(shard int, watermark uint64) (int, error) {
+func (server *Server) vacuumNextChunk(shard int) (int, error) {
+	txnState := &server.state.Txn[shard]
 	start, end := shardRange(shard)
-	pairs, err := server.store.Scan(start, end)
+	var currentKey []byte
+	keptOneAtOrBelow := false
+	if txnState.VacuumFrom != nil {
+		_, resumeKey, _, err := parseStorageKey(txnState.VacuumFrom)
+		if err != nil {
+			return 0, err
+		}
+		start = append(bytes.Clone(txnState.VacuumFrom), 0x00)
+		currentKey, keptOneAtOrBelow = resumeKey, txnState.VacuumKept
+	}
+	pairs, err := scanLimit(server.store, start, end, vacuumChunk)
 	if err != nil {
 		return 0, err
 	}
 	var garbage [][]byte
-	var currentKey []byte
-	keptOneAtOrBelow := false
 	for _, pair := range pairs {
 		_, userKey, commitTs, err := parseStorageKey(pair.Key)
 		if err != nil {
@@ -36,7 +49,7 @@ func (server *Server) vacuumShard(shard int, watermark uint64) (int, error) {
 		if !bytes.Equal(userKey, currentKey) {
 			currentKey, keptOneAtOrBelow = userKey, false
 		}
-		if commitTs > watermark {
+		if commitTs > txnState.Watermark {
 			continue
 		}
 		if keptOneAtOrBelow {
@@ -44,9 +57,17 @@ func (server *Server) vacuumShard(shard int, watermark uint64) (int, error) {
 			continue
 		}
 		keptOneAtOrBelow = true
-		if _, tombstone := decodeVersion(pair.Value); tombstone {
+		_, tombstone, err := decodeVersion(pair.Value)
+		if err != nil {
+			return 0, err
+		}
+		if tombstone {
 			garbage = append(garbage, pair.Key)
 		}
+	}
+	txnState.VacuumFrom, txnState.VacuumKept = nil, false
+	if len(pairs) == vacuumChunk {
+		txnState.VacuumFrom, txnState.VacuumKept = bytes.Clone(pairs[len(pairs)-1].Key), keptOneAtOrBelow
 	}
 	return len(garbage), writeAll(server.store, nil, garbage)
 }

@@ -3,6 +3,7 @@ package kvraft
 import (
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -37,8 +38,13 @@ type txnSpec struct {
 	sequence  uint64
 }
 
+var testClientIDs atomic.Uint64
+
 func commit(t *testing.T, server *Server, spec txnSpec) CommitOutcome {
 	t.Helper()
+	if spec.clientID == 0 {
+		spec.clientID, spec.sequence = testClientIDs.Add(1)+1000, 1
+	}
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: spec.snapshot, Isolation: spec.isolation, ClientID: spec.clientID, Sequence: spec.sequence}
 	for _, key := range spec.reads {
 		command.Reads = append(command.Reads, []byte(tagged+key))
@@ -218,5 +224,23 @@ func TestTransactionOnAShardNotServedIsNotApplied(t *testing.T) {
 	}
 	if server.state.LastSequence[taggedShard()] != nil {
 		t.Fatal("a commit that was not applied touched the duplicate table")
+	}
+}
+
+func TestMixedIsolationStillAllowsWriteSkew(t *testing.T) {
+	server := newStandaloneBareServer()
+	put(server, tagged+"alice", "on", 0, 0)
+	put(server, tagged+"bob", "on", 0, 0)
+	alice, bob := begin(t, server), begin(t, server)
+	if outcome := commit(t, server, txnSpec{snapshot: alice, isolation: IsolationSerializable, reads: []string{"alice", "bob"}, writes: map[string]string{"alice": "off"}}); !outcome.Committed {
+		t.Fatalf("alice (serializable) = %+v", outcome)
+	}
+	if outcome := commit(t, server, txnSpec{snapshot: bob, isolation: IsolationSnapshot, reads: []string{"alice", "bob"}, writes: map[string]string{"bob": "off"}}); !outcome.Committed {
+		t.Fatalf("bob (snapshot isolation) = %+v: only written keys are checked for him, so he commits", outcome)
+	}
+	for _, doctor := range []string{"alice", "bob"} {
+		if value, _ := newestStored(server.store, tagged+doctor); string(value) != "off" {
+			t.Fatalf("%s = %q", doctor, value)
+		}
 	}
 }

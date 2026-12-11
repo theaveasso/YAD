@@ -2,6 +2,8 @@ package kvraft
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -83,5 +85,69 @@ func TestVacuumSkipsShardsNotServed(t *testing.T) {
 	advanceWatermark(server, shard, 2)
 	if versions := storedVersions(t, server, key); len(versions) != 2 || server.state.Txn[shard].Watermark != 0 {
 		t.Fatalf("handoff shard vacuumed: versions %v, watermark %d", versions, server.state.Txn[shard].Watermark)
+	}
+}
+
+type readCountingStore struct {
+	kv.Store
+	pairsRead int
+	fullScans int
+}
+
+func (store *readCountingStore) Scan(start, end []byte) ([]kv.KV, error) {
+	store.fullScans++
+	pairs, err := store.Store.Scan(start, end)
+	store.pairsRead += len(pairs)
+	return pairs, err
+}
+
+func (store *readCountingStore) ScanLimit(start, end []byte, limit int) ([]kv.KV, error) {
+	pairs, err := store.Store.(limitScanner).ScanLimit(start, end, limit)
+	store.pairsRead += len(pairs)
+	return pairs, err
+}
+
+func (store *readCountingStore) First(start, end []byte) (kv.KV, bool, error) {
+	return store.Store.(firstFinder).First(start, end)
+}
+
+func TestVacuumReadsABoundedChunkPerLogEntry(t *testing.T) {
+	server := newStandaloneBareServer()
+	counting := &readCountingStore{Store: server.store}
+	server.store = counting
+	keys := 3 * vacuumChunk
+	for round := range 2 {
+		for number := range keys {
+			put(server, fmt.Sprintf("%skey%05d", tagged, number), strconv.Itoa(round), 0, 0)
+		}
+	}
+	shard := taggedShard()
+	watermark := server.state.Txn[shard].Clock
+	entries := 0
+	for {
+		counting.pairsRead, counting.fullScans = 0, 0
+		advanceWatermark(server, shard, watermark)
+		entries++
+		if counting.fullScans != 0 || counting.pairsRead > vacuumChunk {
+			t.Fatalf("entry %d read %d pairs and made %d full scans; want at most %d pairs and no full scan", entries, counting.pairsRead, counting.fullScans, vacuumChunk)
+		}
+		if server.state.Txn[shard].VacuumFrom == nil {
+			break
+		}
+		if entries > 20 {
+			t.Fatal("the vacuum never reached the end of the shard")
+		}
+	}
+	if entries < 3 {
+		t.Fatalf("%d entries vacuumed %d versions; want the work split into chunks", entries, 2*keys)
+	}
+	for number := range keys {
+		key := fmt.Sprintf("%skey%05d", tagged, number)
+		if versions := storedVersions(t, server, key); len(versions) != 1 {
+			t.Fatalf("%s keeps versions %v, want only the newest", key, versions)
+		}
+		if value, err := newestStored(server.store, key); err != nil || string(value) != "1" {
+			t.Fatalf("%s = %q, %v after vacuum", key, value, err)
+		}
 	}
 }

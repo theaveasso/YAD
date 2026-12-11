@@ -217,14 +217,14 @@ That's DDIA's **write skew**: each transaction reads something, decides based on
 
 DDIA gives a few ways out: make the conflict a write ("materialise" it), lock what you read (`SELECT … FOR UPDATE`), or make the database **serializable**. YAD's `serializable` mode is the smallest version of the last one: **the commit also checks the keys the transaction read**. If any of them got a newer version after the snapshot, the transaction decided on stale information, and it aborts with `read_conflict`. The client library sends the keys it read with the commit (FoundationDB does the same with "read conflict ranges").
 
-Why that's enough here: every committed transaction's reads were still the newest versions at the moment its commit entry was applied, so it behaves exactly as if it had run alone, all at once, at that point in the log. That is a serial order. (Read-only transactions read one snapshot, which is a prefix of that order, so they don't need checking and don't send a commit at all.) It only works because YAD's transactions read single keys. With range reads ("all doctors on call"), a new row in the range would be a **phantom** that no read key covers.
+Why that's enough here: every committed transaction's reads were still the newest versions at the moment its commit entry was applied, so it behaves exactly as if it had run alone, all at once, at that point in the log. That is a serial order. (Read-only transactions read one snapshot, which is a prefix of that order, so they don't need checking and don't send a commit at all.) One catch: isolation is chosen per transaction, so the guarantee holds only when **every** transaction that writes those keys is serializable. If alice commits as serializable first and bob commits under snapshot isolation, bob's commit only checks the key he wrote, and the skew is back (`TestMixedIsolationStillAllowsWriteSkew`). It also only works because YAD's transactions read single keys. With range reads ("all doctors on call"), a new row in the range would be a **phantom** that no read key covers.
 
 What it is not: DDIA's **serializable snapshot isolation** (SSI), which tracks who read what that someone else later wrote and only aborts the dangerous patterns. Mine aborts on *any* overwritten read, so it aborts more often. Full SSI, and serializability across shards, are M9c.
 
 | Isolation | Checks at commit | Lost update | Write skew |
 |---|---|---|---|
 | `snapshot` (default) | written keys unchanged since the snapshot | prevented | **happens** |
-| `serializable` | written **and read** keys unchanged since the snapshot | prevented | prevented |
+| `serializable` | written **and read** keys unchanged since the snapshot | prevented | prevented, if every writer of those keys is serializable too |
 
 ## Garbage: the watermark and the vacuum
 
@@ -233,17 +233,17 @@ Like I'm five: the whiteboard fills up with old lines. Once you're sure nobody i
 Every write adds a version, so versions pile up. The rules:
 
 1. Every second the **leader** writes down each shard's clock. Every 5 s it proposes `advance-watermark` with the clocks it saw **30 s ago** (only if one moved).
-2. Applying it (on every replica, from the log, so all replicas keep the same versions) raises each shard's watermark and, for every key, deletes every version older than the newest one at or below the watermark, and that one too if it's a tombstone.
+2. Applying it (on every replica, from the log, so all replicas keep the same versions) raises each shard's watermark and, for every key, deletes every version older than the newest one at or below the watermark, and that one too if it's a tombstone. One entry looks at **at most 1024 stored versions** per shard; where it stopped (the last key, and whether that key already kept its version) is part of the shard's replicated state, so the next entry carries on from there, and the leader proposes one every second until the pass reaches the end of the shard. The apply loop holds the state lock while it vacuums, so an unbounded pass over a big shard would stall every write and snapshot read of the group; a chunk keeps each entry short.
 3. A snapshot below the watermark gets 410 "snapshot too old" (PostgreSQL has the same error name).
 
 ```go
-for _, pair := range pairs {                              // one shard, sorted: key by key, newest version first
+for _, pair := range pairs {                              // up to 1024 pairs of one shard, sorted: key by key, newest version first
 	_, userKey, commitTs, err := parseStorageKey(pair.Key)
 	...
 	if !bytes.Equal(userKey, currentKey) {
 		currentKey, keptOneAtOrBelow = userKey, false     // next key
 	}
-	if commitTs > watermark {
+	if commitTs > txnState.Watermark {
 		continue                                          // newer than the watermark: some snapshot may need it
 	}
 	if keptOneAtOrBelow {
@@ -251,7 +251,7 @@ for _, pair := range pairs {                              // one shard, sorted: 
 		continue
 	}
 	keptOneAtOrBelow = true                               // the version every snapshot at the watermark sees
-	if _, tombstone := decodeVersion(pair.Value); tombstone {
+	if _, tombstone, _ := decodeVersion(pair.Value); tombstone {
 		garbage = append(garbage, pair.Key)               // "deleted" and nothing older is left: same as no version at all
 	}
 }
@@ -329,7 +329,8 @@ In-process it runs on the M3 unreliable transport, for 8 s, with the nemesis cra
 - **Transaction keys and values are text** (the commit body is JSON). Plain `PUT`/`GET` still take any bytes.
 - **Snapshot reads go to the leader**, through the M7 router, although any replica that has applied the snapshot could answer (M9b, follower reads).
 - **Versions make data bigger.** Every write within the last 30 s keeps a version, and all of them go into Raft snapshots, S3 and shard moves. Fine at these sizes.
-- **No upgrade in place from M7**: M7's values have no version header. `make down && make up`.
+- **No upgrade in place from M7**: M7's values have no version header, and keys with `{braces}` move to another shard. `make down && make up`. M8 refuses an M7 Raft or S3 snapshot (it has no format number) and refuses a stored value whose first byte isn't 1 or 2, instead of reading `hello` as `ello`.
+- **The vacuum is paced**: 1024 stored versions per shard per log entry, about one entry a second while a pass runs, so a shard with a million versions takes some 15 minutes per pass.
 - `shardctrl.Client.Latest` can still be one config behind for a client that hasn't talked to the leader yet (it takes a majority's answers). Routers and the migration loop just try again later.
 - **Next (M9a): a change stream (CDC)** of committed versions.
 

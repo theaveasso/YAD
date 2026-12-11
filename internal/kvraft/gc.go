@@ -16,13 +16,14 @@ type clockSample struct {
 	clocks [shardctrl.NumShards]uint64
 }
 
-func (server *Server) shardClocks() (clocks, watermarks [shardctrl.NumShards]uint64) {
+func (server *Server) shardClocks() (clocks, watermarks [shardctrl.NumShards]uint64, vacuuming bool) {
 	server.stateMu.RLock()
 	defer server.stateMu.RUnlock()
 	for shard, txnState := range server.state.Txn {
 		clocks[shard], watermarks[shard] = txnState.Clock, txnState.Watermark
+		vacuuming = vacuuming || txnState.VacuumFrom != nil
 	}
-	return clocks, watermarks
+	return clocks, watermarks, vacuuming
 }
 
 func (server *Server) runVersionGC(stop <-chan struct{}) {
@@ -41,16 +42,16 @@ func (server *Server) runVersionGC(stop <-chan struct{}) {
 			samples = nil
 			continue
 		}
-		clocks, watermarks := server.shardClocks()
+		clocks, watermarks, vacuuming := server.shardClocks()
 		now := time.Now()
 		samples = append(samples, clockSample{at: now, clocks: clocks})
 		for len(samples) > 1 && now.Sub(samples[1].at) >= retention {
 			samples = samples[1:]
 		}
-		if now.Sub(lastProposal) < vacuumEvery || now.Sub(samples[0].at) < retention {
+		if !vacuuming && now.Sub(lastProposal) < vacuumEvery || now.Sub(samples[0].at) < retention {
 			continue
 		}
-		if proposal, worthIt := watermarkProposal(samples[0].clocks, watermarks); worthIt {
+		if proposal, worthIt := watermarkProposal(samples[0].clocks, watermarks); worthIt || vacuuming {
 			server.proposeWatermarks(proposal)
 			lastProposal = now
 		}

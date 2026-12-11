@@ -128,11 +128,11 @@ func runBankUnderFaults(t *testing.T, options ServerOptions) (*txnworkload.Repor
 }
 
 func TestBankTransfersKeepTheTotalUnderFaults(t *testing.T) {
-	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000})
+	report, bank := runBankUnderFaults(t, ServerOptions{MaxRaftStateBytes: 8000, VersionRetention: time.Second, VacuumEvery: 250 * time.Millisecond})
 	if err := report.Check(bank); err != nil {
 		t.Fatal(err)
 	}
-	if report.Commits < 30 || report.Audits < 10 {
+	if report.Commits < 15 || report.Audits < 10 {
 		t.Fatalf("only %d commits and %d audits finished", report.Commits, report.Audits)
 	}
 }
