@@ -12,6 +12,7 @@ resource "helm_release" "monitoring" {
   version          = "95.0.0"
   timeout          = 900
   values           = [file("${path.module}/monitoring-values.yaml")]
+  depends_on       = [terraform_data.preload_monitoring_images]
 
   set_sensitive = [
     {

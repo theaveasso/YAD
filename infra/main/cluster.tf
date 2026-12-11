@@ -50,3 +50,12 @@ resource "terraform_data" "load_image" {
     command     = "kind load docker-image ${var.yad_image} --name ${kind_cluster.yad.name}"
   }
 }
+
+resource "terraform_data" "preload_monitoring_images" {
+  triggers_replace = [kind_cluster.yad.id, filesha256("${path.module}/monitoring-images.txt")]
+
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = "bash ../../scripts/preload-images.sh ${kind_cluster.yad.name} monitoring-images.txt"
+  }
+}

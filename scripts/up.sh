@@ -23,6 +23,12 @@ for attempt in $(seq 1 60); do
   sleep 1
 done
 
+echo "downloading monitoring images once (cached for every later make up)"
+platform="linux/$(docker version --format '{{.Server.Arch}}')"
+while read -r image; do
+  docker image inspect --platform "$platform" "$image" >/dev/null 2>&1 || docker pull -q --platform "$platform" "$image"
+done < "$repo_root/infra/main/monitoring-images.txt"
+
 docker build -t yad:dev "$build_context"
 image_id="$(docker image inspect yad:dev --format '{{.Id}}')"
 
