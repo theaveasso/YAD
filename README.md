@@ -280,12 +280,15 @@ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo cdc              
 | HTTP | What it does |
 |---|---|
 | `GET /changes/S?after=P&limit=N&wait=MS&consumer=NAME` | events of shard S after position P, waiting up to 1 s for the first one: `{"shard","events":[{"ts","txn","writes":[{"key","value","delete"}]}],"clock","floor"}` (a key or value that isn't UTF-8 comes base64, with `"base64":true`); **410** if P is older than the feed keeps |
-| `GET /changes/S/snapshot?at=T&after=KEY&limit=N` | the shard's keys as they were at position T (default: now), paged by key; 410 if T is older than the version watermark |
+| `POST /changes/S/hold?at=T` (needs `X-Client-Id`; `&release=1` to release) | goes through the log: holds position T (default: now) so the vacuum can't pass it for 30 s; renew while paging |
+| `GET /changes/S/snapshot?at=T&after=CURSOR&limit=N` | the shard's keys as they were at position T, paged by key (`next` is an opaque cursor); 410 if T is older than the version watermark |
 
 The feed keeps events for at least 2 minutes (`ChangeRetention`), and never trims
 past the version watermark, so the way back from a 410 always works: read a
-snapshot at T, then follow the feed after T. The Go client does this for you
-(`RemoteStore.FollowShard`). Metrics: `yad_cdc_events_sent_total`,
+snapshot at T (held, so paging can take as long as it needs), then follow the
+feed after T. The Go client does this for you (`RemoteStore.FollowShard`). A shard
+move carries only the events above the version watermark, so a consumer more than
+30 s behind when its shard moves resyncs too. Metrics: `yad_cdc_events_sent_total`,
 `yad_cdc_consumer_lag{consumer,shard}` (for requests that name a consumer),
 `yad_cdc_feed_trimmed_total`; dashboard panels "CDC events sent" and "CDC consumer
 lag". Positions of different shards are unrelated: there is no order across shards.
