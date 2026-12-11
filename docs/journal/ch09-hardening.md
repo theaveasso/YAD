@@ -289,7 +289,7 @@ The Raft suite passes `-count=5` with `-race`; the nemesis test passes `-count=5
 
 - **Fixed membership:** still 3 (or 5) known nodes. Adding or removing a node safely (joint consensus) is in the backlog.
 - **Snapshots are sent in one message** and built by scanning the whole database. Fine for megabytes, not for gigabytes; chunked transfer is in the backlog.
-- **No pre-vote:** a node that was cut off returns with a high term and forces an election (seen in the Docker demo). In the backlog.
+- ~~**No pre-vote**~~: fixed right after M3, see [ch09-prevote.md](ch09-prevote.md).
 - **Every read goes through the log:** correct, but slow. Read-index / leases are the next optimization, and the nemesis test is ready to check them.
 - **The whole Raft state file is rewritten on every `persist()`**; a real system appends to a write-ahead log.
 - **`Scan` still isn't available over the cluster.**
