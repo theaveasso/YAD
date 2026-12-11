@@ -15,7 +15,7 @@
   "panels": [
     {
       "id": 20,
-      "title": "Shards served per group",
+      "title": "Shards served per group (stacked, 12 in total)",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -45,9 +45,14 @@
           "min": 0,
           "custom": {
             "lineInterpolation": "stepAfter",
-            "lineWidth": 2,
-            "fillOpacity": 20
-          }
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          },
+          "max": 12
         },
         "overrides": []
       },
