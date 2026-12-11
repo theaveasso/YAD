@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/gob"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 var (
 	ErrNotLeader = errors.New("shardctrl: not the leader")
 	ErrTimeout   = errors.New("shardctrl: timed out waiting for commit")
+	ErrNotReady  = errors.New("shardctrl: not ready: this replica cannot confirm it has the newest config")
 )
 
 const commitTimeout = 2 * time.Second
@@ -23,7 +25,10 @@ const (
 	operationJoin  = "join"
 	operationLeave = "leave"
 	operationMove  = "move"
+	operationNoop  = "noop"
 )
+
+const noopCheckInterval = 10 * time.Millisecond
 
 type command struct {
 	Operation string
@@ -43,20 +48,77 @@ type applyResult struct {
 type Server struct {
 	node *raft.Node
 
-	mu      sync.Mutex
-	configs *Configs
-	waiters map[int]chan applyResult
+	mu             sync.Mutex
+	configs        *Configs
+	waiters        map[int]chan applyResult
+	appliedIndex   int
+	appliedChanged chan struct{}
 }
 
 // NewServer applies committed commands from applyCh to a fresh Configs.
 func NewServer(node *raft.Node, applyCh <-chan raft.ApplyMsg) *Server {
-	server := &Server{node: node, configs: NewConfigs(), waiters: map[int]chan applyResult{}}
+	server := &Server{node: node, configs: NewConfigs(), waiters: map[int]chan applyResult{}, appliedChanged: make(chan struct{})}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		for message := range applyCh {
 			server.apply(message)
 		}
 	}()
+	go server.commitANoopInEachTerm(stopped)
 	return server
+}
+
+func (server *Server) commitANoopInEachTerm(stopped <-chan struct{}) {
+	ticker := time.NewTicker(noopCheckInterval)
+	defer ticker.Stop()
+	proposedIn := -1
+	for {
+		select {
+		case <-stopped:
+			return
+		case <-ticker.C:
+		}
+		term, isLeader := server.node.State()
+		if !isLeader || term == proposedIn {
+			continue
+		}
+		var buffer bytes.Buffer
+		if gob.NewEncoder(&buffer).Encode(command{Operation: operationNoop}) != nil {
+			continue
+		}
+		if _, proposedTerm, stillLeader := server.node.Propose(buffer.Bytes()); stillLeader {
+			proposedIn = proposedTerm
+		}
+	}
+}
+
+// ReadQuery answers config num only once this replica has applied everything committed when the query arrived (ReadIndex); a config it already has is answered at once, since configs never change.
+func (server *Server) ReadQuery(ctx context.Context, num int) (Config, bool, error) {
+	if num >= 0 {
+		if config, found := server.Query(num); found {
+			return config, true, nil
+		}
+	}
+	index, err := server.node.ReadIndex(ctx)
+	if err != nil {
+		return Config{}, false, fmt.Errorf("%w: %v", ErrNotReady, err)
+	}
+	for {
+		server.mu.Lock()
+		if server.appliedIndex >= index {
+			config, found := server.configs.Query(num)
+			server.mu.Unlock()
+			return config, found, nil
+		}
+		changed := server.appliedChanged
+		server.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return Config{}, false, fmt.Errorf("%w: %v", ErrNotReady, ctx.Err())
+		}
+	}
 }
 
 func (server *Server) Join(ctx context.Context, gid int, servers []string) error {
@@ -124,13 +186,16 @@ func (server *Server) apply(message raft.ApplyMsg) {
 	if message.SnapshotValid {
 		return
 	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.appliedIndex = message.Index
+	close(server.appliedChanged)
+	server.appliedChanged = make(chan struct{})
+
 	var applied command
 	if err := gob.NewDecoder(bytes.NewReader(message.Command)).Decode(&applied); err != nil {
 		return
 	}
-
-	server.mu.Lock()
-	defer server.mu.Unlock()
 	result := applyResult{requestID: applied.RequestID}
 	switch applied.Operation {
 	case operationJoin:

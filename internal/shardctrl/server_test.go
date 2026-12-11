@@ -2,7 +2,9 @@ package shardctrl
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,37 +12,44 @@ import (
 )
 
 type controllerCluster struct {
-	network   *raft.Network
-	nodes     []*raft.Node
-	servers   []*Server
-	addresses []string
+	network    *raft.Network
+	nodes      []*raft.Node
+	servers    []*Server
+	addresses  []string
+	persisters []*raft.MemoryPersister
+	handlers   []*swappableHandler
+	peerHTTP   map[int]string
+}
+
+type swappableHandler struct {
+	mu      sync.Mutex
+	current http.Handler
+}
+
+func (swappable *swappableHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	swappable.mu.Lock()
+	current := swappable.current
+	swappable.mu.Unlock()
+	current.ServeHTTP(response, request)
 }
 
 func newControllerCluster(t *testing.T) *controllerCluster {
 	t.Helper()
-	cluster := &controllerCluster{network: raft.NewNetwork()}
 	peers := []int{0, 1, 2}
-	unstarted := make([]*httptest.Server, len(peers))
-	peerHTTP := map[int]string{}
+	cluster := &controllerCluster{network: raft.NewNetwork(), peerHTTP: map[int]string{}}
 	for _, id := range peers {
-		unstarted[id] = httptest.NewUnstartedServer(nil)
-		peerHTTP[id] = unstarted[id].Listener.Addr().String()
-		cluster.addresses = append(cluster.addresses, peerHTTP[id])
+		handler := &swappableHandler{current: http.NotFoundHandler()}
+		listener := httptest.NewServer(handler)
+		t.Cleanup(listener.Close)
+		cluster.handlers = append(cluster.handlers, handler)
+		cluster.peerHTTP[id] = listener.Listener.Addr().String()
+		cluster.addresses = append(cluster.addresses, cluster.peerHTTP[id])
+		cluster.persisters = append(cluster.persisters, raft.NewMemoryPersister())
+		cluster.nodes = append(cluster.nodes, nil)
+		cluster.servers = append(cluster.servers, nil)
 	}
 	for _, id := range peers {
-		applyCh := make(chan raft.ApplyMsg)
-		node, err := raft.NewNode(raft.DefaultConfig(id, peers), cluster.network.TransportFor(id), raft.NewMemoryPersister(), applyCh)
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := NewServer(node, applyCh)
-		cluster.network.Register(id, node)
-		cluster.nodes = append(cluster.nodes, node)
-		cluster.servers = append(cluster.servers, server)
-		unstarted[id].Config.Handler = NewHTTPHandler(server, id, peerHTTP)
-		unstarted[id].Start()
-		t.Cleanup(unstarted[id].Close)
-		node.Start()
+		cluster.start(t, id)
 	}
 	t.Cleanup(func() {
 		for _, node := range cluster.nodes {
@@ -48,6 +57,35 @@ func newControllerCluster(t *testing.T) *controllerCluster {
 		}
 	})
 	return cluster
+}
+
+func (cluster *controllerCluster) start(t *testing.T, id int) {
+	t.Helper()
+	applyCh := make(chan raft.ApplyMsg)
+	node, err := raft.NewNode(raft.DefaultConfig(id, []int{0, 1, 2}), cluster.network.TransportFor(id), cluster.persisters[id], applyCh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(node, applyCh)
+	cluster.network.Register(id, node)
+	cluster.nodes[id], cluster.servers[id] = node, server
+	cluster.handlers[id].mu.Lock()
+	cluster.handlers[id].current = NewHTTPHandler(server, id, cluster.peerHTTP)
+	cluster.handlers[id].mu.Unlock()
+	node.Start()
+}
+
+func (cluster *controllerCluster) restartAll(t *testing.T) {
+	t.Helper()
+	for _, node := range cluster.nodes {
+		node.Stop()
+	}
+	for id := range cluster.nodes {
+		cluster.persisters[id] = cluster.persisters[id].Copy()
+	}
+	for id := range cluster.nodes {
+		cluster.start(t, id)
+	}
 }
 
 func (cluster *controllerCluster) leader(t *testing.T) int {
@@ -134,5 +172,44 @@ func TestControllerLeaveOfLastGroupIsRejected(t *testing.T) {
 	client.Join(ctx, 1, servers(1))
 	if err := client.Leave(ctx, []int{1}); err == nil {
 		t.Fatal("Leave of the last group succeeded")
+	}
+}
+
+func TestControllerAfterAFullRestartNeverAnswersAnOldConfig(t *testing.T) {
+	cluster := newControllerCluster(t)
+	client := NewClient(cluster.addresses)
+	ctx := testContext(t)
+	for gid := 1; gid <= 2; gid++ {
+		if err := client.Join(ctx, gid, servers(gid)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := client.Latest(ctx)
+	if err != nil || before.Num != 2 {
+		t.Fatalf("before the restart: config %d, %v; want 2", before.Num, err)
+	}
+
+	cluster.restartAll(t)
+	answered := 0
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for _, address := range cluster.addresses {
+			replicaCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+			config, err := client.queryOne(replicaCtx, address, -1)
+			cancel()
+			if err != nil {
+				continue
+			}
+			answered++
+			if config.Num != before.Num {
+				t.Fatalf("after a full restart %s answered config %d; want %d or no answer", address, config.Num, before.Num)
+			}
+		}
+	}
+	if answered == 0 {
+		t.Fatal("no replica answered within 3s of the restart")
+	}
+	latest, err := client.Latest(ctx)
+	if err != nil || latest.Num != before.Num {
+		t.Fatalf("Latest after the restart = %d, %v; want %d", latest.Num, err, before.Num)
 	}
 }

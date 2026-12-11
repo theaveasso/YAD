@@ -1,10 +1,12 @@
 package shardctrl
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/theaveasso/YAD/internal/metrics"
 )
@@ -34,6 +36,8 @@ type moveRequest struct {
 	Shard int `json:"shard"`
 	Group int `json:"group"`
 }
+
+const readQueryTimeout = time.Second
 
 // NewHTTPHandler serves the controller API: POST /ctrl/join, /ctrl/leave, /ctrl/move, GET /ctrl/query, /status, /metrics.
 func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handler {
@@ -97,7 +101,13 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 			}
 			num = parsed
 		}
-		config, found := server.Query(num)
+		ctx, cancel := context.WithTimeout(request.Context(), readQueryTimeout)
+		defer cancel()
+		config, found, err := server.ReadQuery(ctx, num)
+		if err != nil {
+			http.Error(response, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if !found {
 			http.Error(response, "no such config yet", http.StatusNotFound)
 			return

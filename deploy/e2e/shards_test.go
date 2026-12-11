@@ -31,13 +31,18 @@ const (
 func latestConfig(t *testing.T) shardctrl.Config {
 	t.Helper()
 	newest := shardctrl.Config{Num: -1}
-	for _, podName := range groupPods(controllerGroup) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		output, err := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "-T", "1", "localhost:8000/ctrl/query").Output()
-		cancel()
-		var config shardctrl.Config
-		if err == nil && json.Unmarshal(output, &config) == nil && config.Num > newest.Num {
-			newest = config
+	for deadline := time.Now().Add(15 * time.Second); newest.Num < 0 && time.Now().Before(deadline); {
+		for _, podName := range groupPods(controllerGroup) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			output, err := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "-T", "2", "localhost:8000/ctrl/query").Output()
+			cancel()
+			var config shardctrl.Config
+			if err == nil && json.Unmarshal(output, &config) == nil && config.Num > newest.Num {
+				newest = config
+			}
+		}
+		if newest.Num < 0 {
+			time.Sleep(500 * time.Millisecond)
 		}
 	}
 	if newest.Num < 0 {
