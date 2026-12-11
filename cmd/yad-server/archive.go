@@ -31,7 +31,7 @@ func groupPrefix(group int) string {
 	return fmt.Sprintf("groups/%d/", group)
 }
 
-func newArchive(settings archiveSettings, prefix string, getenv func(string) string) (*snapshotarchive.Archive, error) {
+func newObjectClient(settings archiveSettings, getenv func(string) string) (*objectstore.Client, error) {
 	if settings.bucket == "" {
 		return nil, nil
 	}
@@ -39,16 +39,27 @@ func newArchive(settings archiveSettings, prefix string, getenv func(string) str
 	if credentials.AccessKeyID == "" || credentials.SecretAccessKey == "" {
 		return nil, errors.New("--s3-bucket is set but AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY is empty")
 	}
-	client := objectstore.New(objectstore.Config{
+	return objectstore.New(objectstore.Config{
 		Endpoint:    endpointFor(settings),
 		Region:      settings.region,
 		Bucket:      settings.bucket,
 		Credentials: credentials,
-	})
+	}), nil
+}
+
+func newArchive(settings archiveSettings, prefix string, getenv func(string) string) (*snapshotarchive.Archive, error) {
+	client, err := newObjectClient(settings, getenv)
+	if client == nil || err != nil {
+		return nil, err
+	}
 	return snapshotarchive.New(client, prefix), nil
 }
 
 func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error) (restoredIndex int, err error) {
+	return prepareDisk(ctx, persister, archive, checkSnapshot, false)
+}
+
+func prepareDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive, checkSnapshot func([]byte) error, mustWait bool) (restoredIndex int, err error) {
 	if existing, err := persister.ReadState(); err != nil || len(existing) > 0 {
 		return 0, err
 	}
@@ -67,17 +78,12 @@ func prepareEmptyDisk(ctx context.Context, persister raft.Persister, archive *sn
 	if err != nil {
 		return 0, fmt.Errorf("restore: cannot read the snapshot archive: %w", err)
 	}
-	if !initialised {
+	if !initialised && !mustWait {
 		log.Printf("restore: new cluster (no snapshot, nothing committed yet), starting empty")
 		return 0, nil
 	}
 	log.Printf("restore: the cluster has committed entries but no usable snapshot; starting empty and waiting for the leader")
 	return 0, raft.MarkWaitingForLeader(persister)
-}
-
-func prepareControllerDisk(ctx context.Context, persister raft.Persister, archive *snapshotarchive.Archive) error {
-	_, err := prepareEmptyDisk(ctx, persister, archive, func([]byte) error { return errors.New("the controller keeps no snapshots") })
-	return err
 }
 
 func markInitialisedWhenCommitted(ctx context.Context, archive *snapshotarchive.Archive, lastApplied func() int, pollInterval time.Duration) {

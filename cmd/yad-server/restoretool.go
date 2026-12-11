@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/theaveasso/YAD/internal/backup"
+	"github.com/theaveasso/YAD/internal/kvraft"
+)
+
+const (
+	toolTimeout  = 5 * time.Minute
+	probeTimeout = time.Second
+)
+
+type toolSettings struct {
+	restoreFrom string
+	verify      string
+	list        bool
+}
+
+func (tool toolSettings) active() bool {
+	return tool.restoreFrom != "" || tool.verify != "" || tool.list
+}
+
+func runTool(tool toolSettings, archive archiveSettings, controller string) error {
+	objects, err := newObjectClient(archive, os.Getenv)
+	if err != nil {
+		return err
+	}
+	if objects == nil {
+		return errors.New("the backup tools need --s3-bucket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), toolTimeout)
+	defer cancel()
+	switch {
+	case tool.list:
+		return listBackups(ctx, objects)
+	case tool.verify != "":
+		_, err := verifyBackup(ctx, objects, tool.verify)
+		return err
+	default:
+		return restoreFromBackup(ctx, objects, tool.restoreFrom, controller)
+	}
+}
+
+func listBackups(ctx context.Context, objects backup.ObjectStore) error {
+	ids, err := backup.List(ctx, objects)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		manifest, err := backup.ReadManifest(ctx, objects, id)
+		if err != nil {
+			fmt.Printf("%s  unreadable: %v\n", id, err)
+			continue
+		}
+		fmt.Printf("%s  %s  %d groups  controller config %d\n", id, manifest.CreatedAt.Format(time.RFC3339), len(manifest.Groups), manifest.Controller.LatestConfig)
+	}
+	return nil
+}
+
+func verifyBackup(ctx context.Context, objects backup.ObjectStore, id string) (backup.Loaded, error) {
+	loaded, err := backup.Load(ctx, objects, id, kvraft.InspectSnapshot)
+	if err != nil {
+		return backup.Loaded{}, err
+	}
+	if loaded.Manifest.StorageFormat != kvraft.SnapshotFormat {
+		return backup.Loaded{}, fmt.Errorf("backup %s: storage format %d, this server reads %d", id, loaded.Manifest.StorageFormat, kvraft.SnapshotFormat)
+	}
+	for gid, data := range loaded.GroupData {
+		if _, err := kvraft.PrepareFullRestore(data, 1); err != nil {
+			return backup.Loaded{}, fmt.Errorf("backup %s: group %d: %w", id, gid, err)
+		}
+	}
+	manifest := loaded.Manifest
+	fmt.Printf("backup %s: taken %s, writes paused %d ms, controller at config %d\n", id, manifest.CreatedAt.Format(time.RFC3339), manifest.FreezeMillis, manifest.Controller.LatestConfig)
+	for _, entry := range manifest.Groups {
+		fmt.Printf("  group %d: config %d, Raft index %d, %d bytes, sha256 %s\n", entry.Group, entry.ConfigNum, entry.RaftIndex, entry.Bytes, entry.SHA256[:12])
+	}
+	fmt.Printf("  every object present and unchanged; every shard held by exactly one group\n")
+	return loaded, nil
+}
+
+func liveAddresses(loaded backup.Loaded, controller string) []string {
+	var addresses []string
+	latest := loaded.History[len(loaded.History)-1]
+	for _, gid := range latest.GroupIDs() {
+		addresses = append(addresses, latest.Groups[gid]...)
+	}
+	for _, address := range strings.Split(controller, ",") {
+		if address = strings.TrimSpace(address); address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	var answering []string
+	client := http.Client{Timeout: probeTimeout}
+	for _, address := range addresses {
+		response, err := client.Get("http://" + address + "/status")
+		if err != nil {
+			continue
+		}
+		response.Body.Close()
+		answering = append(answering, address)
+	}
+	return answering
+}
+
+func restoreFromBackup(ctx context.Context, objects backup.ObjectStore, id, controller string) error {
+	loaded, err := verifyBackup(ctx, objects, id)
+	if err != nil {
+		return err
+	}
+	if answering := liveAddresses(loaded, controller); len(answering) > 0 {
+		return fmt.Errorf("refusing to restore: %s still answer; stop every pod and delete its disk first (a full restore replaces the whole cluster)", strings.Join(answering, ", "))
+	}
+	restore, err := backup.StartRestore(ctx, objects, id)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("restore %s (generation %d) from backup %s is ready: start the pods with empty disks.\n", restore.ID, restore.Generation, id)
+	fmt.Printf("RPO: writes acknowledged after %s are not in this backup and are lost.\n", loaded.Manifest.CreatedAt.Format(time.RFC3339))
+	fmt.Printf("Every change-feed consumer will get 410 once and resync; open transactions get snapshot_too_old.\n")
+	return nil
+}

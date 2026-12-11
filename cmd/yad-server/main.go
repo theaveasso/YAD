@@ -41,6 +41,7 @@ type nodeSettings struct {
 	defaultRead  string
 	minIsolation string
 	archive      archiveSettings
+	tool         toolSettings
 }
 
 func main() {
@@ -63,7 +64,17 @@ func main() {
 	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
 	flag.StringVar(&archive.bucket, "s3-bucket", "", "S3 bucket for snapshots; empty disables upload and restore. Login from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY")
 	flag.StringVar(&archive.region, "s3-region", "us-east-1", "S3 region")
+	flag.StringVar(&settings.tool.restoreFrom, "restore-from-s3", "", "tool: verify backup <id> and make it the cluster's next incarnation, then exit (every pod must be stopped and its disk deleted)")
+	flag.StringVar(&settings.tool.verify, "verify-backup", "", "tool: download and check every object of backup <id>, then exit")
+	flag.BoolVar(&settings.tool.list, "list-backups", false, "tool: list the finished backups in --s3-bucket, then exit")
 	flag.Parse()
+
+	if settings.tool.active() {
+		if err := runTool(settings.tool, settings.archive, settings.controller); err != nil {
+			log.Fatalf("yad-server: %v", err)
+		}
+		return
+	}
 
 	if *idFromHostname {
 		hostname, err := os.Hostname()
@@ -160,7 +171,7 @@ func run(settings nodeSettings) error {
 		return fmt.Errorf("--min-isolation %q: want snapshot or serializable", settings.minIsolation)
 	}
 	id, dataDir, maxRaftState := settings.id, settings.dataDir, settings.maxRaftState
-	archive, err := newArchive(settings.archive, groupPrefix(settings.group), os.Getenv)
+	objects, err := newObjectClient(settings.archive, os.Getenv)
 	if err != nil {
 		return err
 	}
@@ -188,26 +199,30 @@ func run(settings nodeSettings) error {
 			return fmt.Errorf("the Raft snapshot in %s can't be used: %w", dataDir, err)
 		}
 	}
+	var controllerClient *shardctrl.Client
 	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group, DefaultRead: settings.defaultRead, MinIsolation: kvraft.Isolation(settings.minIsolation)}
 	if settings.controller != "" {
 		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")
 		if options.InternalToken == "" {
 			return errors.New("--controller is set but YAD_INTERNAL_TOKEN is empty: groups need it to move shards between them")
 		}
-		options.Controller = shardctrl.NewClient(strings.Split(settings.controller, ","))
+		controllerClient = shardctrl.NewClient(strings.Split(settings.controller, ","))
+		options.Controller = controllerClient
 		for _, peerID := range resolved.peerIDs {
 			options.GroupServers = append(options.GroupServers, resolved.httpAddresses[peerID])
 		}
 	}
-	if archive != nil {
-		uploader := snapshotarchive.NewUploader(archive, id)
+	var archive *snapshotarchive.Archive
+	if objects != nil {
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
-		restoredIndex, err := prepareEmptyDisk(restoreCtx, persister, archive, kvraft.CheckSnapshot)
+		started, err := prepareStart(restoreCtx, objects, dataDir, persister, dataMember(settings.group, id, prepareGroupSeed, kvraft.CheckSnapshot))
 		cancelRestore()
 		if err != nil {
 			return err
 		}
-		uploader.SetRestoredIndex(restoredIndex)
+		archive, options.Incarnation = started.archive, started.incarnation
+		uploader := snapshotarchive.NewUploader(archive, id)
+		uploader.SetRestoredIndex(started.restoredIndex)
 		uploadCtx, stopUploads := context.WithCancel(context.Background())
 		defer stopUploads()
 		go uploader.Run(uploadCtx)
@@ -235,7 +250,11 @@ func run(settings nodeSettings) error {
 	defer node.Stop()
 
 	log.Printf("node %d of group %d: raft on %s, http on %s, data in %s", id, settings.group, resolved.raftListen, resolved.httpListen, dataDir)
-	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: kvraft.NewHTTPHandler(server, id, resolved.httpAddresses)}, id)
+	handler := kvraft.NewHTTPHandler(server, id, resolved.httpAddresses)
+	if objects != nil && controllerClient != nil {
+		handler = withBackupAdmin(handler, newCoordinator(controllerClient, objects, options.InternalToken), options.InternalToken)
+	}
+	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: handler}, id)
 }
 
 func serveUntilSignal(httpServer *http.Server, id int) error {

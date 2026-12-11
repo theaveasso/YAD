@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/theaveasso/YAD/internal/kv"
-	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
@@ -170,7 +169,7 @@ func (server *Server) applyCommit(command Command) applyResult {
 func (server *Server) commitConflict(command Command) (string, error) {
 	txnState := server.state.Txn[command.Shard]
 	switch {
-	case len(command.ReadRanges) > 0 && server.state.Protocol < raft.ProtocolLevel:
+	case len(command.ReadRanges) > 0 && server.state.Protocol < protocolRanges:
 		return AbortRangesNotEnabled, nil
 	case command.Snapshot > txnState.Clock:
 		return AbortInvalidSnapshot, nil

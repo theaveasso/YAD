@@ -204,7 +204,8 @@ func TestControllerMarkerIsSeparateFromTheGroups(t *testing.T) {
 		t.Fatal("the controller's marker made group 1 look initialised")
 	}
 	persister := raft.NewMemoryPersister()
-	if err := prepareControllerDisk(context.Background(), persister, controllerArchive); err != nil {
+	objects, _ := newObjectClient(settings, fakeEnvironment)
+	if _, err := prepareStart(context.Background(), objects, t.TempDir(), persister, controllerMember(1)); err != nil {
 		t.Fatal(err)
 	}
 	if !refusesVotes(t, persister) {

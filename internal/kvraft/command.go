@@ -30,6 +30,9 @@ const (
 	OperationChangesSnapshot = "changes-snapshot"
 	OperationTrimFeed        = "trim-feed"
 	OperationHoldSnapshot    = "hold-snapshot"
+
+	OperationBackupFreeze = "backup-freeze"
+	OperationBackupThaw   = "backup-thaw"
 )
 
 type Command struct {
@@ -65,6 +68,8 @@ type Command struct {
 
 	Read     string
 	Protocol int
+
+	BackupID string
 }
 
 func encodeCommand(command Command) ([]byte, error) {

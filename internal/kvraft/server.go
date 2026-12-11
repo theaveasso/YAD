@@ -49,6 +49,8 @@ type ServerOptions struct {
 	ChangeRetention time.Duration
 	// DefaultRead is the read path of a GET that names none: log, readindex (default), lease or follower.
 	DefaultRead string
+	// Incarnation names the restore this server's disk belongs to (empty: the original cluster); shown in /status.
+	Incarnation string
 	// MinIsolation serializable refuses snapshot-isolation commits, so every committed history is serializable; empty or snapshot allows both.
 	MinIsolation Isolation
 
@@ -133,6 +135,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	go server.runVersionGC(server.stopGC)
 	go server.runFeedTrim(server.stopGC)
 	go server.runProtocolGate(server.stopGC)
+	go server.runFreezeExpiry(server.stopGC)
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
@@ -189,7 +192,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 		if server.options.MinIsolation == IsolationSerializable && command.Isolation != IsolationSerializable {
 			return nil, ErrIsolationTooWeak
 		}
-		if len(command.ReadRanges) > 0 && server.currentProtocol() < raft.ProtocolLevel {
+		if len(command.ReadRanges) > 0 && server.currentProtocol() < protocolRanges {
 			return nil, ErrRangesNotEnabled
 		}
 	}

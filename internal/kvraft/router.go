@@ -151,10 +151,10 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 
 		if local {
 			result := router.withinBudget(ctx, router.server.executeLocally(routeCtx, command, router.selfID, router.peerHTTP))
-			switch result.status {
-			case 409:
+			switch {
+			case result.status == 409:
 				forceRefresh, last = true, result
-			case 421:
+			case result.status == 421, result.frozen:
 				last = result
 			default:
 				return result
@@ -172,7 +172,7 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 			last = result
 		case result.status == 409:
 			forceRefresh, last = true, result
-		case result.status == 421:
+		case result.status == 421, result.frozen:
 			last = result
 		case result.outcome == "forward_failed":
 			if learnsLeader {

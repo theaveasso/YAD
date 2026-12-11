@@ -40,6 +40,7 @@ type groupState struct {
 	LastSequence [shardctrl.NumShards]map[uint64]uint64
 	Txn          [shardctrl.NumShards]shardTxnState
 	Protocol     int
+	Freezes      map[string]int64
 }
 
 func newGroupState() groupState {
@@ -193,7 +194,14 @@ func (server *Server) applyShardConfirmed(command Command) {
 }
 
 func (server *Server) applyCommand(command Command) applyResult {
+	if len(server.state.Freezes) > 0 && refusedWhileFrozen(command.Operation) {
+		return applyResult{requestID: command.RequestID, err: ErrFrozen}
+	}
 	switch command.Operation {
+	case OperationBackupFreeze:
+		return applyResult{requestID: command.RequestID, err: server.state.freeze(command)}
+	case OperationBackupThaw:
+		server.state.thaw(command)
 	case OperationGet, OperationPut, OperationDelete:
 		return server.applyClientCommand(command)
 	case OperationReconfigure:

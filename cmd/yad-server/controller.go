@@ -11,6 +11,7 @@ import (
 
 	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
+	"github.com/theaveasso/YAD/internal/snapshotarchive"
 )
 
 func runController(settings nodeSettings) error {
@@ -26,17 +27,25 @@ func runController(settings nodeSettings) error {
 	if err != nil {
 		return err
 	}
-	archive, err := newArchive(settings.archive, controllerPrefix, os.Getenv)
+	objects, err := newObjectClient(settings.archive, os.Getenv)
 	if err != nil {
 		return err
 	}
-	if archive != nil {
+	var archive *snapshotarchive.Archive
+	var options shardctrl.ServerOptions
+	if objects != nil {
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
-		err := prepareControllerDisk(restoreCtx, persister, archive)
+		started, err := prepareStart(restoreCtx, objects, dataDir, persister, controllerMember(settings.id))
 		cancelRestore()
 		if err != nil {
 			return err
 		}
+		archive = started.archive
+		copier := newConfigCopier(objects, started.prefix)
+		copyCtx, stopCopies := context.WithCancel(context.Background())
+		defer stopCopies()
+		go copier.run(copyCtx)
+		options.OnConfig = copier.offer
 	}
 	applyCh := make(chan raft.ApplyMsg)
 	node, err := raft.NewNode(raft.DefaultConfig(settings.id, resolved.peerIDs), raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
@@ -52,7 +61,7 @@ func runController(settings nodeSettings) error {
 			return lastApplied
 		}, time.Second)
 	}
-	server := shardctrl.NewServer(node, applyCh)
+	server := shardctrl.NewServerWith(node, applyCh, options)
 	node.Start()
 	defer node.Stop()
 

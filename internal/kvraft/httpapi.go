@@ -22,6 +22,10 @@ type Status struct {
 	ConfigNum int   `json:"configNum"`
 	Shards    []int `json:"shards"`
 	Protocol  int   `json:"protocol"`
+	// Moving maps each shard in the middle of a move to its status (pulling, handoff, confirming).
+	Moving      map[int]string `json:"moving,omitempty"`
+	Frozen      int            `json:"frozen,omitempty"`
+	Incarnation string         `json:"incarnation,omitempty"`
 }
 
 const (
@@ -163,14 +167,22 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		serve(response, request, OperationHoldSnapshot, nil)
 	})
 	registerShardHandlers(mux, server)
+	registerBackupHandlers(mux, server, id, peerHTTP)
 
 	mux.HandleFunc("GET /status", func(response http.ResponseWriter, request *http.Request) {
 		term, isLeader := server.node.State()
 		server.stateMu.RLock()
 		status := Status{ID: id, Term: term, Leader: isLeader, LeaderID: server.node.LeaderID(), Group: server.options.Group, ConfigNum: server.state.Current.Num, Shards: []int{}, Protocol: server.state.Protocol}
-		for shard := range server.state.Status {
+		status.Frozen, status.Incarnation = len(server.state.Freezes), server.options.Incarnation
+		for shard, shardState := range server.state.Status {
 			if server.state.serves(shard) {
 				status.Shards = append(status.Shards, shard)
+			}
+			if shardState != shardServing && shardState != shardAbsent {
+				if status.Moving == nil {
+					status.Moving = map[int]string{}
+				}
+				status.Moving[shard] = shardState.String()
 			}
 		}
 		server.stateMu.RUnlock()

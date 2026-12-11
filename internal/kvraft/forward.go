@@ -31,6 +31,7 @@ type answer struct {
 	outcome     string
 	unreachable bool
 	txnOutcome  string
+	frozen      bool
 }
 
 type forwarder func(ctx context.Context, address string) answer
@@ -60,6 +61,9 @@ func forwarderFor(request *http.Request, body []byte) forwarder {
 		}
 		defer response.Body.Close()
 		responseBody, _ := io.ReadAll(response.Body)
+		if response.Header.Get(FrozenHeader) != "" {
+			return answer{status: response.StatusCode, text: string(responseBody), outcome: "frozen", frozen: true}
+		}
 		return answer{
 			status:     response.StatusCode,
 			body:       responseBody,
@@ -80,6 +84,9 @@ func writeAnswer(response http.ResponseWriter, result answer) {
 	}
 	if result.txnOutcome != "" {
 		response.Header().Set(TxnOutcomeHeader, result.txnOutcome)
+	}
+	if result.frozen {
+		response.Header().Set(FrozenHeader, "1")
 	}
 	if result.text != "" {
 		http.Error(response, result.text, result.status)
@@ -135,6 +142,8 @@ func (server *Server) executeLocally(ctx context.Context, command Command, selfI
 		return result
 	case errors.Is(err, ErrWrongGroup):
 		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.configNumber()), outcome: "wrong_group"}
+	case errors.Is(err, ErrFrozen):
+		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "frozen", frozen: true}
 	case errors.Is(err, ErrTimeout), errors.Is(err, ErrSnapshotAhead), errors.Is(err, ErrRangesNotEnabled):
 		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "timeout"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
