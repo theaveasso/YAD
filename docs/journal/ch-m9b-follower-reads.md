@@ -1,0 +1,240 @@
+# M9b — Reads without the log: ReadIndex, leases, followers
+
+*Milestone: M9b · Date: 2026-12-12 · DDIA ch 9 (linearizability), ch 8 (unreliable clocks, process pauses) · Raft thesis §6.4*
+
+## The result
+
+- **A plain `GET` no longer writes a log entry.** Until now every read was a Raft log entry: replicated to a majority, written to disk, applied in order. Now a client picks one of four paths with `?read=`, and three of them skip the log:
+
+| `read=` | Who answers | Cost per read | Served in (kind, idle) | Served in (kind, one writer on the key) | Assumes |
+|---|---|---|---|---|---|
+| `log` | the owner's leader | one log entry: a majority round trip, a disk write (fsync) on each replica, and the next apply tick | 38 ms | 48 ms | nothing |
+| `readindex` | the owner's leader | one heartbeat round to a majority | 0.14 ms | 13 ms | nothing |
+| `lease` (default) | the owner's leader | nothing: it answers from memory | 0.014 ms | 0.43 ms | clocks drift less than 50 ms per 150 ms |
+| `follower` | any replica of the owning group | a request to the leader (which does a heartbeat round) | — | 13 ms | nothing |
+
+(Mean time the serving pod spent on a read, from `yad_read_duration_seconds`, 300 sequential reads of one key per path. Seen from the client through `127.0.0.1:8080` the idle medians are 39.9 ms for `log` and 0.52–0.53 ms for the other three: on one machine the HTTP hop dominates. Idle `follower` reads all landed on the leader, which counts them as `readindex`.)
+
+- **Follower reads spread the load.** A `read=follower` request that lands on a replica of the owning group is answered there; one that lands elsewhere is forwarded round-robin over the group's three replicas, not to the leader. M8 snapshot reads and M9a feed reads can be served by followers too.
+- **The clock assumption is explicit, configurable and tested.** `--lease-reads=false` turns leases off; `--max-clock-drift` (default 50 ms) is the margin. A test freezes the leader's clock, cuts it off, lets the others elect a new leader and write, and shows the old leader serving the **old value** from its lease, while the same read through ReadIndex gets no answer at all.
+
+On the kind cluster, from `make down` (28 s) + `make up` (3 min 39 s, two groups + controller), the whole e2e suite passed (12 of 12, 397 s):
+
+| Test | Result |
+|---|---|
+| `TestE2EReadsSpreadAcrossPodsUnderChaos`: 8 clients through `127.0.0.1:8080` for 45 s, two per read path, while Chaos Mesh partitions and slows pods and a leader pod is killed every 20 s | **3549 operations, checker `ok`**; 2 leader kills (`yad-g1-1`, `yad-g2-1`), 2 partitions; reads answered: log 401, readindex 468, lease 473, follower 429. **Every one of the 6 data pods served follower reads** (group 1: 59, 42, 12; group 2: 68, 10, 74), and only the leaders served the others |
+| `TestE2EReadLatencyByPath` | the table above |
+| Every M4–M9a e2e test | chaos: 4756 operations, checker `ok`, 3 leader kills; wiped node restored from S3 at index 5723, caught up in 7 s; add-group (2 → 3 groups) 4998 operations, checker `ok`, settled in 29 s; bank: 406 commits, 239 audits, total 800; change feed under a leader kill and a move: pass |
+
+- In-process, on the M3 unreliable transport (10% of messages dropped, delays up to 27 ms, 5% delayed up to 2 s) with replicas crashed and partitioned and leaders crashed on purpose, five clients picked a random read path for every get (follower reads on a random replica): **361 operations, 2 leader kills, reads served log 46 / readindex 40 / lease 37 / follower 31, checker `ok`**. The same test with followers that skip the ReadIndex step (a test-only bug) is caught as **illegal** on the first try.
+- `go test -race -short ./...`: 25 new tests (plus 2 e2e); kvraft takes 147 s under `-race` (was 123 s), raft 108 s.
+
+![The lease ends before any follower may vote again](../images/lease-timeline.svg)
+
+---
+
+## Why reads went through the log
+
+Like I'm five: the class has one teacher who keeps the attendance book. If you ask a teacher "is Sam here?", you want the answer from the teacher who has the book *now*, not from one who left the room five minutes ago and doesn't know there's a new teacher.
+
+DDIA ch 9 calls this **linearizability**: once any client has seen a write (or a read of it), every later read must see it too, as if there were one copy. A Raft leader has every committed write, so "ask the leader" sounds enough. It isn't: a leader that's been cut off by a partition **still thinks it's leader** until it notices (M3's check-quorum takes up to 300 ms), while the other side has already elected a new one and accepted writes. A read answered by the old leader in that window is stale.
+
+Putting the read in the log fixes this the slow way: the entry only commits if a majority accepts it in the leader's term, which a deposed leader can't get. M3 to M9a did exactly that. Raft's thesis (§6.4) gives two cheaper ways.
+
+## ReadIndex: ask a majority "am I still the leader?"
+
+Like I'm five: before answering, the teacher shouts "everyone who still thinks I'm the teacher, raise your hand!" If more than half the class raises a hand, nobody else can be teacher right now, so the book is current.
+
+```go
+func (node *Node) leaderReadIndex(ctx context.Context) (int, error) {
+	node.mu.Lock()
+	if node.role != Leader {
+		node.mu.Unlock()
+		return 0, ErrNotLeader
+	}
+	if !node.committedInCurrentTerm() {
+		node.mu.Unlock()
+		return 0, ErrLeaderNotReady                     // a new leader may not know what its predecessor committed
+	}
+	index, term := node.commitIndex, node.currentTerm   // 1. note the commit index first
+	node.readRound++
+	round := node.readRound                             // 2. a new round number
+	node.mu.Unlock()
+
+	node.sendHeartbeats()                               // 3. one heartbeat to everyone
+	for {
+		node.mu.Lock()
+		if node.role != Leader || node.currentTerm != term {
+			node.mu.Unlock()
+			return 0, ErrNotLeader                      // stepped down meanwhile
+		}
+		if node.roundAcked(round) {                     // 4. a majority answered a heartbeat sent in this round or later
+			node.mu.Unlock()
+			return index, nil
+		}
+		...                                             // wait for the next ack (a channel closed on every ack), or the deadline
+	}
+}
+```
+
+Then kvraft waits until **its own** applied index reaches `index` and reads its state. Three details matter:
+
+| Detail | Why |
+|---|---|
+| Note the commit index **before** the heartbeat round | every write acknowledged before the read arrived is at or below it; the round then proves no other leader existed at that moment |
+| Count acks by **round number**, not by time | each AppendEntries remembers the round it was built in; a reply to a heartbeat sent before the read doesn't count. No clocks are involved, so ReadIndex is safe however wrong the clocks are |
+| Refuse until an entry of the **current term** is committed | a new leader's commit index can be behind what the old leader acknowledged (Raft only commits old entries indirectly). Raft papers add a no-op entry at election; YAD doesn't (it would shift every log index in the Raft tests and send empty entries to the shard controller), so the first read after an election goes through the log, which commits an entry of the new term, and the next one uses ReadIndex |
+
+**Wait on the state machine, not on Raft.** Raft's own `lastApplied` counts entries handed to the apply channel, not entries kvraft has finished applying, and after a restart it already equals the snapshot index before the snapshot is installed. So kvraft keeps its own `appliedIndex`, set under `stateMu` after each entry (and to the snapshot index when it installs one), plus a channel closed on every change; a read waits on that, then checks it still serves the shard and reads under one lock.
+
+## Follower reads: ask the leader for the index, read locally
+
+Like I'm five: a classmate who has a photocopy of the book asks the teacher "what page are you on?" (the teacher does the hand-raise), turns to at least that page in the copy, and answers.
+
+A follower can't confirm leadership, but it can ask the leader for a read index over a new Raft RPC (`ReadIndex`, on the same `Transport` as AppendEntries, so test partitions and dropped messages apply to it), wait until it has applied that far, and answer from its own state. The follower's log up to that index is identical to the leader's (Raft's log matching), so its state there is the state the leader would read. A follower that can't reach a leader answers 421 and the router tries the next replica.
+
+**Routing.** `read=follower` changes one thing in the M7 router: instead of the leader, it picks the owning group's servers round-robin, and a replica of the owning group answers itself first:
+
+```go
+if isFollowerRead(command) && len(servers) > 0 {
+	address = router.anyServer(servers)                                          // round-robin over the group, not the leader
+	local = ownGroup && (attempt == 0 || address == router.peerHTTP[router.selfID]) // a replica of the owner answers itself
+}
+```
+
+**Snapshot and feed reads on followers.** M8 snapshot reads (`?snapshot=S`) and M9a feed reads never needed the log: versions and events at or below the applied clock never change. With `read=follower` any replica of the owner answers them. If S is ahead of a lagging follower's clock, it waits up to 1 s for its apply loop to catch up (on the same applied-index channel), then answers 503. A feed read on a follower returns events up to *its* clock: an older but correct prefix, which a consumer can't tell from "nothing new yet".
+
+## Leases: trust the clock instead of asking
+
+Like I'm five: the class promises "after we raise our hands for you, none of us will vote for a new teacher for 150 seconds." So for the next 100 seconds, the teacher answers without asking again. The 50 seconds in between are for watches that run a bit fast or slow.
+
+ReadIndex still costs a round trip per read. A **lease** removes it: if a majority acked a heartbeat the leader sent at time T, and none of them will help elect anyone else until T + 150 ms, then until T + 150 ms the leader is the only leader. The leader serves reads from its applied state until `T + ElectionTimeoutMin − MaxClockDrift`:
+
+```go
+func (node *Node) leaseExpiry() time.Time {
+	if !node.config.LeaseReads || node.role != Leader {
+		return time.Time{}
+	}
+	sends := make([]time.Time, 0, len(node.config.Peers))
+	for _, peerID := range node.otherPeers() {
+		sends = append(sends, node.ackedSendTime[peerID])              // when we SENT the newest heartbeat each peer acked
+	}
+	slices.SortFunc(sends, func(first, second time.Time) int { return second.Compare(first) })
+	othersNeeded := node.majority() - 1                                // we count ourselves
+	...
+	oldestOfMajority := sends[othersNeeded-1]                          // the majority's weakest promise
+	if oldestOfMajority.IsZero() {
+		return time.Time{}
+	}
+	return oldestOfMajority.Add(node.leaseDuration())                  // ElectionTimeoutMin - MaxClockDrift
+}
+```
+
+### The safety argument, step by step
+
+1. The leader sends a heartbeat at T (its clock) and remembers T with the request. When the reply comes back (any reply in the same term: even a failed log match means "you are my leader"), `ackedSendTime[peer] = T`. Anchoring at the **send** time, not the reply time, matters: the follower's promise starts when it *received* the heartbeat, which is after T but maybe long before the reply arrives (`TestLeaseAnchorsAtSendTime`).
+2. The follower received it at r ≥ T and from then on keeps the **vote promise**: for `ElectionTimeoutMin` (150 ms) after hearing from a leader it grants no pre-vote and no vote, and doesn't even take the candidate's higher term.
+3. A new leader needs votes from a majority. Every majority shares at least one node with the majority that acked T, so no one can win before r + 150 ms ≥ T + 150 ms.
+4. The leader's lease ends at T + 150 ms − 50 ms. As long as the leader's 100 ms doesn't take longer in real time than the follower's 150 ms, the lease always ends first.
+
+Step 2 needed three fixes in M3's Raft, all in `node.go`:
+
+| Gap | What could happen | Fix |
+|---|---|---|
+| Only **pre-votes** checked "heard from a leader recently"; real votes didn't | a follower grants a pre-vote, then a late heartbeat arrives (the leader now counts it in its lease), then it grants the real vote | `HandleRequestVote` ignores a real vote request the same way, before taking its term (`TestNoVoteWithinTheLeaseWindow`) |
+| The candidate voted for itself after the pre-vote round without re-checking | a heartbeat lands between the pre-vote and `campaign` | `campaign` re-checks under the lock |
+| A restarted node forgot when it last heard from a leader | it acked a heartbeat, crashed, came back 10 ms later and voted at once | booting with persisted state counts as "just heard from a leader" (`TestRestartedNodeKeepsTheVotePromise`) |
+
+The promise is always on, leases or not; the cost is that a restarted node waits 150 ms before it votes.
+
+A lease read also needs an entry of its own term committed (same reason as ReadIndex), and it **re-checks the lease after reading**:
+
+```go
+case mode == ReadLease:
+	if index, term, held := server.node.LeaseRead(); held {
+		value, err := server.readAt(ctx, index, command)   // wait until applied >= index, then read
+		if server.node.LeaseHeld(term) {                   // still the lease of the same term AFTER reading?
+			return value, pathLease, err
+		}
+	}                                                      // no lease (or it ran out while we read): ReadIndex
+```
+
+The re-check closes one process pause (DDIA ch 8's GC pause): if the process stalls between the first check and reading the state, the read could otherwise happen after the lease ran out. A pause *after* reading only delays the answer, and a delayed answer is still linearizable (the read happened while the leader was the only leader).
+
+### What breaks when the drift bound is wrong
+
+Like I'm five: if the teacher's watch stops, she thinks it's still "second 10" of her 100 seconds forever. The class has long voted for a new teacher, who wrote new names in a new book, and she keeps answering from the old one.
+
+`TestLeaseReadIsStaleWhenTheClockLies` builds exactly that with an injectable clock (`raft.Config.Clock`, used by every timer in `node.go`):
+
+| Arm | Old leader's clock | Read path | Result |
+|---|---|---|---|
+| 1 | frozen right after it took a lease | `lease` | `"old"`, while the new leader has acknowledged `"new"`: **a stale read** |
+| 2 | frozen | `readindex` | `not the leader` after 1 s: the heartbeat round gets no answers, whatever the clock says |
+| 3 | honest | `lease` | `not the leader`: the lease ran out ~100 ms after the last ack, before the new leader was elected, so it fell back to ReadIndex, which failed |
+
+A frozen clock is the extreme of a clock that runs slow, and of a long process pause (a stopped VM, a GC pause, a laptop lid). DDIA's point is that these happen, and nothing in the process can notice from the inside. So leases are a trade: no round trip per read, in exchange for an assumption about time. On the kind cluster every pod shares one kernel clock; across machines, 50 ms per 150 ms (a third) is far more than real crystal drift, but it says nothing about a clock that stops while a VM is suspended. If that worries you, `--lease-reads=false`: `lease` reads then use ReadIndex.
+
+## Metrics and dashboard
+
+| Metric | Meaning |
+|---|---|
+| `yad_reads_total{group,operation,path}` | reads served **by this pod**: `get` by `log`/`readindex`/`lease`/`follower`, and `snapshot-get`/`changes`/`changes-snapshot` by `leader`/`follower` |
+| `yad_read_duration_seconds{group,path}` | how long this pod took to serve a get (routing not included) |
+| `yad_raft_lease_held{group}` | 1 on a leader holding a lease |
+
+Panels: "Reads per second by path", "Read latency p99 by path", "Leader lease held (per pod)".
+
+## The tests
+
+| Test | What it proves |
+|---|---|
+| `TestNoVoteWithinTheLeaseWindow`, `TestRestartedNodeKeepsTheVotePromise`, `TestFreshNodeVotesAtOnce` | the vote promise |
+| `TestLeaseAnchorsAtSendTime`, `TestNewLeaderHasNoLeaseUntilItCommits`, `TestLeaseOffNeverHeld`, `TestDriftAsLongAsTheElectionTimeoutIsRefused`, `TestLeaseLapsesWithoutAcks` | the lease rules (with a manual clock) |
+| `TestReadIndexNeedsAQuorumRound`, `TestReadIndexNotReadyBeforeACurrentTermCommit`, `TestFollowerReadIndexAsksTheLeader`, `TestReadIndexOverRPC` | ReadIndex, on the leader and through a follower |
+| `TestEveryReadPathSeesTheLastWrite` | 20 rounds of "write, then read on every path on every replica": each read sees the write just acknowledged (a follower read waits for its apply loop) |
+| `TestLeaseReadFallsBackToReadIndex`, `TestFirstReadAfterElectionGoesThroughTheLog` | the fallbacks |
+| `TestFollowerSnapshotReadWaitsForItsClock`, `TestFollowerSnapshotReadAheadOfItsClockGivesUp`, `TestChangesFromAFollower` | snapshot and feed reads on followers |
+| `TestFollowerReadsSpreadAcrossReplicas` | 30 follower reads sent to group 1 for a group 2 key: all three replicas of group 2 served some |
+| `TestReadMetricsAndBadReadMode` | the metrics; `read=sometimes` is 400 |
+| `TestLinearizableOnEveryReadPathUnderFaults` | above: every path mixed, nemesis + leader kills, checker ok |
+| `TestCheckerCatchesFollowerReadsWithoutReadIndex` | the negative control |
+| `TestLeaseReadIsStaleWhenTheClockLies` | the three arms above |
+| `TestShardedLinearizableUnderMigration` (M7) | its four clients now read through `log`, `readindex`, `lease` and `follower` while shards move under the nemesis |
+| `TestE2EReadsSpreadAcrossPodsUnderChaos`, `TestE2EReadLatencyByPath` | on the kind cluster |
+
+## What went wrong on the way
+
+| Problem | Cause | Fix |
+|---|---|---|
+| ReadIndex measured **41 ms**, as slow as a log read | every follower wrote its Raft state to disk with an **fsync on every AppendEntries**, including empty heartbeats; a ReadIndex round is a heartbeat, so it waited for a follower's fsync | a follower saves only when the AppendEntries changed its log (term and vote changes already save themselves): ReadIndex went to **0.14 ms** served-side (`TestHeartbeatWithNothingNewWritesNothingToDisk` failed first). The same fix makes every idle heartbeat cheaper since M2 |
+| A lease read was counted as `lease` when it had actually fallen back to ReadIndex | the path label came from the requested mode, not from what happened | the label comes from the branch that answered (`TestLeaseReadFallsBackToReadIndex` failed first) |
+| M5's `TestRestoredNodeWaitsUntilCaughtUp` failed: "a caught-up node refused a valid vote in a later term" | the test had just sent the node an AppendEntries; with the vote promise, refusing is now correct | the test lets the leader go quiet first (`lastLeaderContact` reset), which is what it meant |
+| Design trap: waiting on `node.Progress()` | Raft's `lastApplied` runs ahead of the state machine (and equals the snapshot index before the snapshot is installed) | kvraft's own applied index, moved under `stateMu` |
+| Design trap: the lease anchored at `lastReply` | that's the time the reply arrived (and `becomeLeader` pre-fills it with "now") | a separate `ackedSendTime` per peer, cleared at every election |
+
+---
+
+## Limits (on purpose), and what's next
+
+- **A lease is only as good as the clocks.** Go measures the lease with the monotonic clock, so a pause that the clock *sees* (GC, a slow scheduler) is harmless: the re-check after reading catches it. What the lease can't survive is a clock that runs slower than a follower's by more than the margin, or one that stops while the process is frozen (some VM suspends do this) — the frozen-clock test. Turn leases off where that matters.
+- **No election no-op:** the first read after an election goes through the log.
+- **ReadIndex under writes costs ~13 ms**, not 0.14: the heartbeat round carries the pending entries, so the follower's ack waits for its fsync, and the read then waits for the 10 ms apply tick. etcd sends read heartbeats without entries and applies as soon as the commit index moves; YAD doesn't (yet). A lease read under the same writer took 0.43 ms.
+- **One heartbeat round per ReadIndex call**, no batching: under heavy read load, ReadIndex sends more heartbeats than it needs to (etcd batches concurrent reads into one round).
+- **A follower read costs a request to the leader**: it spreads the reading (and the disk/CPU of answering) but not the leader's heartbeat round.
+- **Feed and snapshot reads on a lagging follower** return an older prefix; a consumer on a partitioned follower waits until the router gives up on it.
+- **Lease and ReadIndex are per group**; a read is one key in one shard. Transactions (M8) still begin and commit through the log.
+
+---
+
+## Glossary
+
+| Word | Meaning |
+|---|---|
+| Linearizable read | a read that sees every write acknowledged before it started, as if there were one copy |
+| ReadIndex | the commit index a leader confirmed, with one heartbeat round, while it was still leader; a read waits until it has applied that far |
+| Lease | a time window in which a leader knows no other leader can exist, because a majority promised not to vote |
+| Vote promise | a node that heard from a leader less than `ElectionTimeoutMin` ago grants no vote and no pre-vote |
+| Clock drift | two clocks measuring the same interval differently; here: how much longer the leader's 100 ms may last than a follower's 150 ms |
+| Process pause | the process stops running (GC, VM migration, a laptop lid) and can't notice it did |
+| Follower read | a replica that isn't the leader answers, after learning the leader's read index |
