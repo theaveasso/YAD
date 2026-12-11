@@ -144,7 +144,6 @@ func TestRangedCommitsUseTheirOwnRoute(t *testing.T) {
 	}
 }
 
-
 func TestAnOlderServerCannotDropTheRanges(t *testing.T) {
 	var paths []string
 	store := fakeTxnServer(t, false, &paths)

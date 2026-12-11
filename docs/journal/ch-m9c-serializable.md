@@ -26,7 +26,8 @@ $ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo phantom
 ![A phantom booking, and how the range check catches it](../images/phantom.svg)
 
 - **Serializability is checked by a checker, not by me.** `internal/serialcheck` builds Adya's serialization graph of a history (who must come before whom) and looks for a cycle. 30 seeded random histories of 300 steps each (6 keys, up to 4 transactions open at once, point reads, scans and writes) run through one server: **no cycle under `serializable`; a cycle in 30 of 30 under snapshot isolation and in 29 of 30 with only the range check switched off**, every one of those through a scan.
-- **One flag makes the whole history serializable.** `--min-isolation serializable` refuses snapshot-isolation commits, so every writer is checked. That closes M8's "only if every writer is serializable" caveat for clusters that want it.
+- **One flag makes the whole history serializable, for clients that report every read** (`RemoteTxn` does). `--min-isolation serializable` refuses snapshot-isolation commits, so every writer is checked. That closes M8's "only if every writer is serializable" caveat for clusters that want it. A value read with `GET /kv/K` outside a transaction is not part of any check.
+- **A rolling upgrade can't break it.** Ranged commits wait until every replica of the group has said, in its Raft replies, that it understands them; until then they are refused before the log and aborted at apply. A ranged commit sent to an older server gets 404, not a commit without its ranges.
 
 | Same 30 random histories (9000 steps, 1171 transactions with writes, 810 read-only) | Committed | Aborted | Abort rate of writers | Cycles |
 |---|---|---|---|---|
@@ -231,9 +232,31 @@ M8 ruling 12 lets a read-only transaction "commit" without telling the server. I
 M8 said: the guarantee holds only if every transaction that writes those keys is serializable. M9c narrows that and gives a switch:
 
 - With mixed levels, each **serializable** transaction is still atomic at its commit point (its checks don't depend on how others committed). What breaks is the snapshot-isolation writers: they can commit on stale reads, and a history with them in it may have no serial order.
-- `--min-isolation serializable` (chart `minIsolation`) refuses a snapshot-isolation commit in `Server.Execute`, with 400, **before** it is proposed. A check at apply would depend on a flag that may differ between replicas during a roll and make them diverge; before the log, the worst a mismatched flag can do is let one commit through.
+- `--min-isolation serializable` (chart `minIsolation`) refuses a snapshot-isolation commit in `Server.Execute`, with 400, **before** it is proposed. A check at apply would depend on a flag that may differ between replicas during a roll and make them diverge; before the log, a mismatched flag can't make replicas diverge. The flag that counts is the **leader's**: a follower forwards the request and the leader runs `Execute` again. So while the leader still has the old flag, **every** snapshot-isolation commit gets through, not just one.
 - Plain `PUT` and `DELETE` stay allowed: a single blind write has no reads, so it is serializable at its place in the log.
 - The default stays `snapshot`, so the snapshot-isolation demos and the M8 bank e2e test keep working. `TestSerializableBankAndBookingsUnderFaults` runs with the flag on.
+
+## Rolling upgrades: the protocol level
+
+`make up` over a running cluster replaces the pods one at a time and keeps their disks, so each group runs old and new binaries side by side for minutes. A commit with ranges is a new kind of Raft command, and an M9b binary gets it wrong in two ways:
+
+- **(a) An old replica applies it.** Gob drops the field it doesn't know, `ReadRanges`. The old replica checks only keys and commits; the new replicas check the ranges and abort. The replicas now hold different data.
+- **(b) An old pod decodes the request.** If the old pod is the leader, or a follower forwards the raw body to it, its JSON decoder drops `"ranges"` before anything reaches the log. Every replica then agrees, on a commit that let the phantom in.
+
+A storage format bump (refuse the old disk, `make down && make up`) would stop the roll, but it only fires on a disk that has a Raft snapshot, and it forbids the rolling upgrade instead of making it safe. YAD uses a **protocol level** instead:
+
+| Step | Where |
+|---|---|
+| Every AppendEntries reply carries `Protocol`, the level of the follower's build (1 for M9c). An M9b reply has no such field, so it decodes as 0 | `raft.HandleAppendEntries` |
+| The leader remembers each peer's level for the current term, and forgets them all when a new term starts | `handleAppendEntriesReply`, `becomeLeader` |
+| A loop on the leader proposes `raise-protocol` once every other peer has answered this term with level 1 | `runProtocolGate` |
+| Applying it sets `groupState.Protocol`, which is replicated and in the Raft snapshot | `applyCommand` |
+| Before the log: a ranged commit is refused with 503 (`ErrRangesNotEnabled`) while the level is 0; clients retry | `Server.Execute` |
+| At apply: a ranged commit that got into the log anyway aborts with `ranges_not_enabled`, on every new replica the same way | `commitConflict` |
+
+That closes (a): an old replica is never asked to apply a ranged commit, because the level is raised only after every replica has said it is new. For (b) the check can't live on the server, because the old server is the one that drops the field. So the **client** sends ranged commits to a new route, `POST /txn/commit-ranged`; an M9b server has no such route and answers 404, and `RemoteTxn` turns that into `ErrRangesNotSupported`: nothing committed. A forwarding follower keeps the path, so a new follower in front of an old leader gets the same 404.
+
+The cost: the level only goes up. An M9b binary that rejoins a raised group would apply ranged commits without the ranges again.
 
 ## Checking serializability: the serialization graph
 
@@ -253,27 +276,45 @@ A cycle means no serial order exists. The checker doesn't trust YAD's own story:
 ```go
 func (graph *graph) read(reader Txn, key, saw, kind string) error {
 	if saw == reader.ID {
-		return nil                                          // its own write: no arrow
+		return nil                                            // its own write: no arrow
 	}
-	versions := graph.versions[key]                         // ["", t3, t7, ...]: "" is "did not exist yet"
+	versions := graph.versions[key]                           // [initial, t3, d7 (a tombstone), ...] in commit order
 	if len(versions) == 0 {
-		versions = []string{""}
+		versions = []version{{deleted: true}}                 // the initial version: "does not exist"
 	}
-	position := slices.Index(versions, saw)
-	if position < 0 {
+	position := slices.IndexFunc(versions, func(candidate version) bool { return candidate.writer == saw })
+	if saw == "" && reader.Snapshot > 0 {                     // found absent: the newest version at or below the snapshot
+		position = 0
+		for index, candidate := range versions {
+			if candidate.ts <= reader.Snapshot {
+				position = index
+			}
+		}
+		if !versions[position].deleted {
+			return fmt.Errorf("serialcheck: %s found %s absent at %d, but %s's value was visible", ...)
+		}
+	}
+	switch {
+	case position < 0:
 		return fmt.Errorf("serialcheck: %s read %s written by %s, which did not commit", ...) // a dirty or aborted read
+	case saw != "" && versions[position].deleted:
+		return fmt.Errorf("serialcheck: %s read a value of %s from %s, which deleted it", ...)
 	}
-	graph.add(saw, reader.ID, ReadDependency, key)          // the writer came first
+	graph.add(versions[position].writer, reader.ID, ReadDependency, key) // the writer came first
 	if position+1 < len(versions) {
-		graph.add(reader.ID, versions[position+1], kind, key) // whoever replaced what I saw came after me
+		graph.add(reader.ID, versions[position+1].writer, kind, key)     // whoever replaced what I saw came after me
 	}
 	return nil
 }
 ```
 
-A scan is a read of **every** key in its range, including keys it did not return (those it read as "did not exist yet"). That is what makes a phantom an arrow: bob's scan read "12:00/alice does not exist", alice wrote it, so bob → alice; and alice → bob the same way. Histories have no deletes, so "absent" can only mean the initial version.
+A scan is a read of **every** key in its range, including keys it did not return (those it read as "did not exist yet"). That is what makes a phantom an arrow: bob's scan read "12:00/alice does not exist", alice wrote it, so bob → alice; and alice → bob the same way.
 
-The driver (`history_test.go`) runs on one server without the network, so it is deterministic: a seeded random number generator opens up to 4 transactions at once and interleaves their point reads, scans and writes over 6 keys, 300 steps per seed, 30 seeds, in about 20 ms. The checker's own tests are hand-built histories: write skew, the phantom and the read-only anomaly are cycles; a serial history with own writes and read-only transactions is not; a read of an aborted write is an error.
+Deletes (added in the fix pass) are versions too: a **tombstone** with the deleter's ID and commit timestamp. A key a transaction found absent then has more than one candidate, the initial version or any tombstone, and the value can't say which. So each transaction records its snapshot, and an absent read means "the newest version at or below my snapshot", which must be a tombstone (or the initial version); if that version holds a value, the history is wrong and the checker says so.
+
+There are two drivers. The first (`history_test.go`) runs on one server without the network, so it is deterministic: a seeded random number generator opens up to 4 transactions at once and interleaves their point reads, scans and writes over 6 keys, 300 steps per seed, 30 seeds, in about 20 ms. The checker's own tests are hand-built histories: write skew, the phantom and the read-only anomaly are cycles; a serial history with own writes and read-only transactions is not; a read of an aborted write is an error.
+
+The second (`history_http_test.go`, fix pass) goes through what a real client uses: `RemoteTxn` over HTTP against a 3-node cluster, with pages of 2 keys, random scan limits (0 to 3), deletes inside transactions, and plain `PUT`/`DELETE` outside them (one step in 8). Plain writes are not recorded by the driver; after the run it reads the change feed and adds each non-transaction event as a one-write transaction at its timestamp (a plain put's value is unique, a plain delete is named `d<ts>`). In `-short` (CI) it runs 3 seeds of 120 steps, about 4 s, and must find no cycle. Its negative control is a client that sends nothing for a scan its limit cut short: at 120 steps it found no cycle in 3 seeds, so it runs 10 seeds of 300 steps (about 30 s, only without `-short`) and finds cycles at seeds 5 and 9, both two `rw-scan` arrows. The same 10 × 300 with the real client: 0 cycles.
 
 ## The tests
 
@@ -294,7 +335,14 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 | `TestRandomHistoriesAreSerializable`, `TestCheckerFindsCyclesWithoutValidation` | the table at the top; the negative controls must find cycles, and with only ranges off every cycle has a scan edge |
 | `TestSerializableBankAndBookingsUnderFaults` | below |
 | `TestBookingsCatchPhantomsUnderSnapshotIsolation` | the booking invariant is not vacuous: under snapshot isolation the audits find double bookings |
-| `TestE2EPhantomDependsOnIsolation` | the demo against the kind cluster through `127.0.0.1:8080` |
+| `TestE2EPhantomDependsOnIsolation` | the demo against the kind cluster through `127.0.0.1:8080`; first waits until `/status` reports protocol 1 |
+| `TestLeaderKnowsWhenEveryPeerSpeaksAProtocolLevel`, `TestEveryAppendEntriesReplyCarriesTheProtocolLevel` (raft) | a peer replying 0 holds the level back; a new term starts over; rejected and accepted replies both carry the level |
+| `TestRangedCommitAbortsAtApplyUntilTheProtocolIsRaised`, `TestRangedCommitIsRefusedBeforeTheLogUntilEveryReplicaHasTheProtocol`, `TestProtocolIsRaisedOnceEveryPeerSpeaksIt` | before the raise: 503 before the log, `ranges_not_enabled` and an unchanged clock on all 3 replicas; a healthy cluster raises it within 3 s |
+| `TestRangedCommitsUseTheirOwnRoute`, `TestAnOlderServerCannotDropTheRanges` | only a commit with ranges uses `/txn/commit-ranged`; a server without it means `ErrRangesNotSupported` and nothing committed |
+| `TestScanFollowsMoreWhenTheServerPageIsSmaller` | a server with pages of 2 under a client asking for 1000: the client follows `more`, not the page length |
+| `TestOversizedCommitsAreRefusedBeforeTheLogAndAtApply`, `TestOversizedCommitIsA400` | more than 256 ranges, 4096 reads or 4096 writes: 400 before the log, refused at apply too |
+| `TestClientHistoriesAreSerializable`, `TestClientHistoryCatchesAClientThatDropsCutRanges` | the HTTP history driver above and its negative control |
+| `TestAbsentReadsResolveToTheTombstoneAtTheSnapshot`, `TestPhantomThroughADeleteIsACycle` (serialcheck) | deletes as tombstones |
 
 **The bank, serializable, with bookings.** The M8 bank workload got a fourth kind of client: a **booker** picks one of 4 slots, scans it, books it if it is empty and cancels the booking if it isn't. The auditors scan all bookings at their snapshot and check every slot has at most one. It runs with `--min-isolation serializable` on the M3 unreliable transport, with the nemesis crashing and partitioning replicas, the bank shard's leader crashed every 0.7 s, and the shard moved between groups twice. One run: 158 commits, 63 `write_conflict` and 5 `read_range_conflict` aborts, 26 unknown outcomes, 26 bookings and 26 cancellations, 142 audits all at 800 and never a double booking, 19 leader kills, 2 moves. The same bookers under snapshot isolation on a healthy cluster double-book within 3 s (204 audits saw it). No commit or audit counts are asserted: those floors were what made earlier tests flaky.
 
@@ -311,6 +359,11 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 | Extending the shared `Txn` interface (`ScanPrefix`, `Delete`) | Adaptors live in `cmd/yad`, `internal/kvraft` tests and `deploy/e2e`, which CI compiles only without the `e2e` tag | `go vet -tags e2e ./deploy/e2e` locally |
 | A scan whose full page ended exactly at the range end failed with 400 | The next page would have started at `last key + \x00`, which equalled the end: an empty range, refused | Stop paging when the next start reaches the end; `TestScanStopsWhenAFullPageEndsAtTheRangeEnd` |
 | A scan with a limit returned one page | The covered range was right, so commits were safe, but "0 means everything" quietly meant 1000, and a page thinned out by the transaction's own deletes looked complete | `Scan` pages until it has `limit` keys or the range ends; limit 0 reads every page |
+| (review) A rolling `make up` would have let replicas diverge on a ranged commit, or an old pod commit it without its ranges | Gob and JSON both drop unknown fields silently; the plan's ruling 6 said "no format change" and stopped there | A replicated protocol level, and `/txn/commit-ranged` for the old-pod case: section "Rolling upgrades" |
+| (review) A server with smaller pages than the client made a scan look complete | The client stopped when a page was shorter than the page size it asked for | Loop on the server's `more` flag; `TestScanFollowsMoreWhenTheServerPageIsSmaller` |
+| (review) A commit could carry any number of ranges, each scanned against up to 4096 events at apply | No cap | At most 256 ranges, 4096 reads and 4096 writes, checked before the log and at apply |
+| (review) The random histories never went through `RemoteTxn`, plain writes or deletes | The first driver called the server directly, to stay deterministic | A second driver over HTTP; the checker learned tombstones |
+| The HTTP negative control found nothing at first | 3 seeds × 120 steps rarely produce two cut scans that miss each other's writes | 10 × 300 without `-short`; finds 2 cycles |
 | Plan said "M8's point-only check fails" for the demo | M8's mode no longer exists as a level | A test-only server option `skipRangeValidation` is the M8 behaviour, used by the demo test, the checker's negative control and nothing else |
 
 ---
@@ -320,9 +373,11 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 - **Backward validation, not SSI.** It aborts whenever something a transaction read changed, even with no cycle possible. On hot ranges that costs commits (table at the top).
 - **Ranges live inside one `{tag}`**, because transactions are single-shard. A scan over a key range across shards needs cross-shard transactions.
 - **A long serializable transaction on a busy shard aborts** with `validation_too_long` after 4096 commits since its snapshot (and with `snapshot_too_old` after 30 s, as before).
-- **`--min-isolation` is a per-node flag**, checked before the log. During a rolling change of the flag, one snapshot-isolation commit can get through a node that still has the old value.
-- **No storage format change**, but the Raft command got a field: an old binary applying a ranged commit would ignore the ranges. A rolling upgrade from M9b with ranged commits in flight could make an old and a new replica disagree. Upgrade with `make down && make up`, or don't send ranged commits until every pod runs M9c.
-- **The checker needs unique values and no deletes**, which is why it runs on its own workload, not on the bank.
+- **`--min-isolation` is a per-node flag**, checked before the log on the leader. During a rolling change of the flag, every snapshot-isolation commit gets through while the leader still has the old value.
+- **Serializable only covers what the client reports.** `RemoteTxn` reports every key it read and every range it scanned. A client that reads with `GET /kv/K` outside the transaction, or a hand-written client that leaves reads out of the commit, gets no check for them.
+- **The protocol level can't go down.** Once a group has raised it, an M9b binary must not rejoin that group: it would ignore the ranges of a ranged commit and diverge. Downgrade with `make down && make up`.
+- **Ranged commits need every replica up.** The leader raises the level only after every peer has answered in the current term; with one replica down from the start of a term, ranged commits get 503 until it is back.
+- **The checker needs unique values**, which is why it runs on its own workloads, not on the bank.
 - **Next:** transactions across shards (a timestamp oracle or hybrid clocks, and two-phase commit).
 
 ---

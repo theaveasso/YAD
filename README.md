@@ -247,7 +247,8 @@ Isolation is chosen per transaction, so the `serializable` guarantee holds only 
 **every** transaction that writes those keys uses it: a serializable alice and a
 snapshot-isolation bob can still write skew. Since M9c `serializable` also checks
 scanned ranges (phantoms), and `--min-isolation serializable` makes every writer
-serializable: see "Serializable transactions" below.
+serializable, for clients that report every read (`RemoteTxn` does; a `GET /kv/K`
+outside a transaction is not checked): see "Serializable transactions" below.
 
 | HTTP | What it does |
 |---|---|
@@ -361,7 +362,9 @@ written in between.
 Every committed serializable transaction behaves as if it ran alone at its commit
 point in the log, so the commit order is a serial order. A read-only transaction
 reads one snapshot, which is a prefix of that order, so it still commits without
-contacting the server. That holds only if **every** writer is serializable:
+contacting the server. That holds only if **every** writer is serializable and
+reports every read (`RemoteTxn` does; a `GET /kv/K` outside the transaction is not
+checked):
 start the servers with `--min-isolation serializable` (chart `minIsolation`) and a
 snapshot-isolation commit is refused with 400. Plain `PUT`/`DELETE` are still
 allowed, because a single blind write is serializable at its place in the log.
@@ -370,7 +373,15 @@ The default stays `snapshot`, so the snapshot-isolation demos keep working.
 | HTTP | What it does |
 |---|---|
 | `GET /txn/scan?shard=S&snapshot=T&start=A&end=B&limit=N` | the keys in `[A, B)` visible at T (at most 1000 per page, `"more":true` if there are more), like a snapshot get: leader by default, any replica with `read=follower` |
-| `POST /txn/commit` | also takes `"ranges":[{"start":base64,"end":base64}]`, the ranges a serializable transaction scanned (a scan cut short by its limit covers only up to its last key) |
+| `POST /txn/commit-ranged` | a commit that also carries `"ranges":[{"start":base64,"end":base64}]`, the ranges a serializable transaction scanned (a scan cut short by its limit covers only up to its last key). A server older than M9c answers 404 here instead of committing without the ranges |
+
+**Rolling upgrades.** Every Raft follower reports the protocol level of its build
+in its AppendEntries replies. Once every replica of a group reports level 1, the
+leader writes `raise-protocol` into the log; `GET /status` shows `"protocol":1`.
+Until then a ranged commit gets 503 (clients retry), and one already in the log
+aborts with `ranges_not_enabled` on every replica. So `make up` over a running
+cluster is safe; going back to an older build after the raise is not (use
+`make down && make up`).
 
 The Go client's `txn.Scan(range, limit)` / `txn.ScanPrefix(prefix, limit)` reads
 page after page: limit 0 returns every key, and fewer keys than the limit means
