@@ -3,6 +3,7 @@ package shardctrl
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"testing"
 )
 
@@ -176,5 +177,27 @@ func TestLeaveOfANonMemberChangesNothing(t *testing.T) {
 	configs.Join(2, servers(2))
 	if err := configs.Leave([]int{7}); err != nil || configs.Latest().Num != 2 {
 		t.Fatalf("Leave of a non-member: %v, config %d; want no new config", err, configs.Latest().Num)
+	}
+}
+
+func TestShardOfHashTag(t *testing.T) {
+	wholeKey := func(key string) int {
+		hash := fnv.New32a()
+		hash.Write([]byte(key))
+		return int(hash.Sum32() % NumShards)
+	}
+	for index := range 50 {
+		tag := fmt.Sprintf("ward-%d", index)
+		if ShardOf([]byte("{"+tag+"}alice")) != ShardOf([]byte("{"+tag+"}bob")) || ShardOf([]byte("{"+tag+"}alice")) != wholeKey(tag) {
+			t.Fatalf("keys tagged %q are not in the tag's shard", tag)
+		}
+	}
+	for _, key := range []string{"{}alice", "{ward-1", "ward-1}", "plain-key", "a}{b"} {
+		if ShardOf([]byte(key)) != wholeKey(key) {
+			t.Fatalf("ShardOf(%q) = %d, want the whole key's shard %d", key, ShardOf([]byte(key)), wholeKey(key))
+		}
+	}
+	if ShardOf([]byte("x{t}y{u}")) != wholeKey("t") {
+		t.Fatal("only the first {tag} counts")
 	}
 }

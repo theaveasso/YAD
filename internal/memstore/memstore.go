@@ -72,6 +72,25 @@ func (s *Store) Scan(start, end []byte) ([]kv.KV, error) {
 	return out, nil
 }
 
+// First returns the smallest key in [start, end); a nil end means no upper bound.
+func (s *Store) First(start, end []byte) (kv.KV, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	smallest, found := "", false
+	for key := range s.data {
+		if key < string(start) || end != nil && key >= string(end) {
+			continue
+		}
+		if !found || key < smallest {
+			smallest, found = key, true
+		}
+	}
+	if !found {
+		return kv.KV{}, false, nil
+	}
+	return kv.KV{Key: []byte(smallest), Value: bytes.Clone(s.data[smallest])}, true, nil
+}
+
 func (s *Store) Close() error { return nil }
 
 var _ kv.Store = (*Store)(nil)

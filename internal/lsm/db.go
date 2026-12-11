@@ -266,25 +266,38 @@ func (db *DB) Get(key []byte) ([]byte, error) {
 }
 
 func (db *DB) Scan(start, end []byte) ([]kv.KV, error) {
+	return db.scan(start, end, -1)
+}
+
+// First returns the smallest live key in [start, end); a nil end means no upper bound.
+func (db *DB) First(start, end []byte) (kv.KV, bool, error) {
+	pairs, err := db.scan(start, end, 1)
+	if err != nil || len(pairs) == 0 {
+		return kv.KV{}, false, err
+	}
+	return pairs[0], true, nil
+}
+
+func (db *DB) scan(start, end []byte, limit int) ([]kv.KV, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if db.closed {
 		return nil, errClosed
 	}
 
-	sources := []Iterator{db.memtable.Iter()}
+	sources := []Iterator{db.memtable.Seek(start)}
 	for _, table := range db.tables {
-		sources = append(sources, table.Iter())
+		sources = append(sources, table.Seek(start))
 	}
 	merger := NewMergeIterator(sources)
 	defer merger.Close()
 
 	var pairs []kv.KV
-	for merger.Next() {
-		entry := merger.Entry()
-		if bytes.Compare(entry.Key, start) < 0 {
-			continue
+	for limit < 0 || len(pairs) < limit {
+		if !merger.Next() {
+			break
 		}
+		entry := merger.Entry()
 		if end != nil && bytes.Compare(entry.Key, end) >= 0 {
 			break
 		}

@@ -102,6 +102,17 @@ func (s *Skiplist) Iter() Iterator {
 	return &skiplistIterator{nextNode: s.head.next[0]}
 }
 
+// Seek returns an iterator that starts at the first entry with a key >= key.
+func (s *Skiplist) Seek(key []byte) Iterator {
+	node := s.head
+	for level := s.height - 1; level >= 0; level-- {
+		for node.next[level] != nil && bytes.Compare(node.next[level].entry.Key, key) < 0 {
+			node = node.next[level]
+		}
+	}
+	return &skiplistIterator{nextNode: node.next[0]}
+}
+
 type skiplistIterator struct {
 	nextNode *skiplistNode
 	current  Entry

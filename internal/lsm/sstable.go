@@ -257,29 +257,46 @@ func (t *SSTable) Iter() Iterator {
 	return &sstableIterator{reader: t.readerAt(0)}
 }
 
+// Seek returns an iterator that starts at the first entry with a key >= key.
+func (t *SSTable) Seek(key []byte) Iterator {
+	firstGreater := sort.Search(len(t.index), func(position int) bool {
+		return bytes.Compare(t.index[position].key, key) > 0
+	})
+	block := max(firstGreater-1, 0)
+	if len(t.index) == 0 {
+		return t.Iter()
+	}
+	return &sstableIterator{reader: t.readerAt(int64(t.index[block].offset)), skipBelow: key}
+}
+
 func (t *SSTable) maxEntries() int { return len(t.index) * sstableIndexStride }
 
 func (t *SSTable) Close() error { return t.file.Close() }
 
 type sstableIterator struct {
-	reader  *bufio.Reader
-	current Entry
-	err     error
+	reader    *bufio.Reader
+	current   Entry
+	err       error
+	skipBelow []byte
 }
 
 func (iterator *sstableIterator) Next() bool {
-	if iterator.err != nil {
-		return false
-	}
-	entry, err := decodeDataEntry(iterator.reader)
-	if err != nil {
-		if !errors.Is(err, io.EOF) {
-			iterator.err = err
+	for iterator.err == nil {
+		entry, err := decodeDataEntry(iterator.reader)
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				iterator.err = err
+			}
+			return false
 		}
-		return false
+		if iterator.skipBelow != nil && bytes.Compare(entry.Key, iterator.skipBelow) < 0 {
+			continue
+		}
+		iterator.skipBelow = nil
+		iterator.current = entry
+		return true
 	}
-	iterator.current = entry
-	return true
+	return false
 }
 
 func (iterator *sstableIterator) Entry() Entry { return iterator.current }

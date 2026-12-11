@@ -2,6 +2,7 @@
 package shardctrl
 
 import (
+	"bytes"
 	"hash/fnv"
 	"maps"
 	"slices"
@@ -17,11 +18,23 @@ type Config struct {
 	Groups map[int][]string
 }
 
-// ShardOf returns the shard a key belongs to.
+// ShardOf returns the shard a key belongs to; a key with a non-empty {tag} is placed by its tag alone.
 func ShardOf(key []byte) int {
 	hash := fnv.New32a()
-	hash.Write(key)
+	hash.Write(hashTag(key))
 	return int(hash.Sum32() % NumShards)
+}
+
+func hashTag(key []byte) []byte {
+	open := bytes.IndexByte(key, '{')
+	if open < 0 {
+		return key
+	}
+	length := bytes.IndexByte(key[open+1:], '}')
+	if length <= 0 {
+		return key
+	}
+	return key[open+1 : open+1+length]
 }
 
 // Clone returns a copy that shares no memory with config.
