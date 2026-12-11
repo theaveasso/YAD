@@ -27,6 +27,7 @@ type RequestVoteArgs struct {
 	CandidateID  int
 	LastLogIndex int
 	LastLogTerm  int
+	PreVote      bool
 }
 
 type RequestVoteReply struct {

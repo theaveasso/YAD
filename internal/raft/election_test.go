@@ -91,7 +91,7 @@ func receiveVoteRequest(t *testing.T, transport *holdingTransport) heldVote {
 	case held := <-transport.votes:
 		return held
 	case <-time.After(time.Second):
-		t.Fatal("startElection sent no RequestVote within 1s")
+		t.Fatal("campaign sent no RequestVote within 1s")
 		return heldVote{}
 	}
 }
@@ -101,15 +101,15 @@ func TestElectionStartsCandidacy(t *testing.T) {
 	node := mustNode(NewNode(DefaultConfig(0, threePeers), transport, NewMemoryPersister(), nil))
 	node.currentTerm = 3
 	before := node.electionDeadline
-	node.startElection()
+	node.campaign()
 
 	node.mu.Lock()
 	defer node.mu.Unlock()
 	if node.role != Candidate || node.currentTerm != 4 || node.votedFor != 0 {
-		t.Fatalf("after startElection: role=%v term=%d votedFor=%d, want candidate, 4, 0", node.role, node.currentTerm, node.votedFor)
+		t.Fatalf("after campaign: role=%v term=%d votedFor=%d, want candidate, 4, 0", node.role, node.currentTerm, node.votedFor)
 	}
 	if node.electionDeadline == before {
-		t.Fatal("startElection did not reset the election deadline")
+		t.Fatal("campaign did not reset the election deadline")
 	}
 }
 
@@ -117,10 +117,10 @@ func TestStaleVoteReplyIgnored(t *testing.T) {
 	transport := &holdingTransport{votes: make(chan heldVote, 10)}
 	node := mustNode(NewNode(DefaultConfig(0, threePeers), transport, NewMemoryPersister(), nil))
 
-	node.startElection()
+	node.campaign()
 	staleRequests := []heldVote{receiveVoteRequest(t, transport), receiveVoteRequest(t, transport)}
 
-	node.startElection()
+	node.campaign()
 	freshRequests := []heldVote{receiveVoteRequest(t, transport), receiveVoteRequest(t, transport)}
 
 	for _, held := range staleRequests {

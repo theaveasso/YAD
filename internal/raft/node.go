@@ -37,6 +37,7 @@ type Node struct {
 	matchIndex  map[int]int
 
 	electionDeadline  time.Time
+	lastLeaderContact time.Time
 	lastHeartbeatSent time.Time
 
 	stopCh   chan struct{}
@@ -256,6 +257,9 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
+	if args.PreVote {
+		return RequestVoteReply{Term: node.currentTerm, VoteGranted: node.grantPreVote(args)}
+	}
 	if args.Term > node.currentTerm {
 		node.becomeFollower(args.Term)
 	}
@@ -268,13 +272,7 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 		canVote = true
 	}
 
-	lastIndex, lastTerm := node.lastLogIndexAndTerm()
-	upToDate := false
-	if args.LastLogTerm > lastTerm || (args.LastLogTerm == lastTerm && args.LastLogIndex >= lastIndex) {
-		upToDate = true
-	}
-
-	grant := canVote && upToDate
+	grant := canVote && node.candidateLogUpToDate(args)
 	if grant {
 		node.votedFor = args.CandidateID
 		node.resetElectionDeadline()
@@ -282,6 +280,22 @@ func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	}
 
 	return RequestVoteReply{Term: node.currentTerm, VoteGranted: grant}
+}
+
+func (node *Node) candidateLogUpToDate(args RequestVoteArgs) bool {
+	lastIndex, lastTerm := node.lastLogIndexAndTerm()
+	return args.LastLogTerm > lastTerm || (args.LastLogTerm == lastTerm && args.LastLogIndex >= lastIndex)
+}
+
+func (node *Node) heardFromLeaderRecently() bool {
+	return time.Since(node.lastLeaderContact) < node.config.ElectionTimeoutMin
+}
+
+func (node *Node) grantPreVote(args RequestVoteArgs) bool {
+	if node.role == Leader || node.heardFromLeaderRecently() {
+		return false
+	}
+	return args.Term > node.currentTerm && node.candidateLogUpToDate(args)
 }
 
 func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
@@ -294,6 +308,7 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
 	node.leaderID = args.LeaderID
+	node.lastLeaderContact = time.Now()
 
 	if args.PrevLogIndex < node.snapshotIndex {
 		alreadyInSnapshot := node.snapshotIndex - args.PrevLogIndex
@@ -332,6 +347,22 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 
 func (node *Node) startElection() {
 	node.mu.Lock()
+	node.resetElectionDeadline()
+	termBefore := node.currentTerm
+	lastIndex, lastTerm := node.lastLogIndexAndTerm()
+	args := RequestVoteArgs{Term: termBefore + 1, CandidateID: node.config.ID, LastLogIndex: lastIndex, LastLogTerm: lastTerm, PreVote: true}
+	peers := node.otherPeers()
+	node.mu.Unlock()
+
+	node.requestVotes(args, peers, func() {
+		if node.role != Leader && node.currentTerm == termBefore {
+			go node.campaign()
+		}
+	})
+}
+
+func (node *Node) campaign() {
+	node.mu.Lock()
 	node.role = Candidate
 	node.currentTerm++
 	node.votedFor = node.config.ID
@@ -343,8 +374,15 @@ func (node *Node) startElection() {
 	node.persist()
 	node.mu.Unlock()
 
-	votesReceived := 1
+	node.requestVotes(args, peers, func() {
+		if node.role == Candidate && node.currentTerm == electionTerm {
+			node.becomeLeader()
+		}
+	})
+}
 
+func (node *Node) requestVotes(args RequestVoteArgs, peers []int, onMajority func()) {
+	votesReceived := 1
 	for _, peerID := range peers {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -362,13 +400,12 @@ func (node *Node) startElection() {
 				node.becomeFollower(reply.Term)
 				return
 			}
-			if node.role != Candidate || node.currentTerm != electionTerm || !reply.VoteGranted {
+			if !reply.VoteGranted {
 				return
 			}
-
 			votesReceived++
 			if votesReceived == node.majority() {
-				node.becomeLeader()
+				onMajority()
 			}
 		}()
 	}
@@ -505,6 +542,7 @@ func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapsho
 	node.becomeFollower(args.Term)
 	node.resetElectionDeadline()
 	node.leaderID = args.LeaderID
+	node.lastLeaderContact = time.Now()
 
 	if args.LastIncludedIndex <= node.commitIndex {
 		return InstallSnapshotReply{Term: node.currentTerm}
