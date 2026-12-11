@@ -188,3 +188,17 @@ func TestScanFillsItsLimitPastOwnDeletes(t *testing.T) {
 		t.Fatalf("scan with limit 3 after deleting a = %q, want b, c and d", got)
 	}
 }
+
+func TestScanStopsWhenAFullPageEndsAtTheRangeEnd(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.leader())
+	store.scanPage = 2
+	for _, key := range []string{"a", "b", "c"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	pairs, err := txn.Scan(KeyRange{Start: []byte("{room}slot/a"), End: []byte("{room}slot/b\x00")}, 0)
+	if err != nil || scannedKeys(pairs) != "slot/a=stored slot/b=stored" {
+		t.Fatalf("scan = %q, %v; want a and b", scannedKeys(pairs), err)
+	}
+}

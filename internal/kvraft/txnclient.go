@@ -110,7 +110,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 			stored[string(pair.Key)] = string(pair.Value)
 			from = append(bytes.Clone(pair.Key), 0x00)
 		}
-		if len(page) < txn.pageSize(limit) {
+		if len(page) < txn.pageSize(limit) || bytes.Compare(from, keyRange.End) >= 0 {
 			break
 		}
 		covered.End = from

@@ -192,7 +192,7 @@ Three details that matter:
 
 - **The applied clock, not the end of the feed.** A pod restarted before its first Raft snapshot replays the log over an LSM store that already holds later events (the M8 review found the same trap for versions). Reading "to the end of the feed" would see the future and abort a commit that committed the first time. `TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes` now has two ranged commits; with the scan running to the end of the feed it fails at entry 3.
 - **Fail closed.** The feed is dense (one event per timestamp), so a short scan means something is wrong. A hole returns an error: the commit is not applied, and the client gets a 500 instead of a wrong `committed`. The shard-move test with the moved feed dropped (`dropMovedFeed`) ends exactly there.
-- **Bounded.** The apply loop holds the state lock; M8's review taught me not to do unbounded work there. 4096 events is about ten minutes of the bank workload's commit rate, so only a transaction that stays open on a very busy shard hits `validation_too_long`.
+- **Bounded.** The apply loop holds the state lock; M8's review taught me not to do unbounded work there. 4096 events is about 3.5 minutes of the e2e bank workload (752 commits in 40 s). A transaction can live 30 s anyway (`snapshot_too_old` after that), so `validation_too_long` only fires on a shard doing more than about 136 commits a second for the whole life of the transaction.
 
 ### Why this is serializable
 
@@ -287,7 +287,7 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 | `TestRangedCommitAfterTrimAndVacuum` | after the feed is trimmed and versions vacuumed up to the watermark: below it `snapshot_too_old`, at it the range check still works |
 | `TestRangedTransactionSpansAShardMove`, `TestRangedCommitFailsClosedWithoutTheMovedFeed` | scan at the old owner, an insert, a move, commit at the new owner: `read_range_conflict`; with the moved feed dropped the commit is refused, not committed |
 | `TestSnapshotScanSeesTheSnapshot`, `TestScanRequestParsing` | later puts, deletes and inserts are invisible; limit and `more`; a shard outside 0..11 is a 400 (it would have indexed the routing table) |
-| `TestScanSeesItsOwnWrites`, `TestTruncatedScanCoversOnlyWhatItReturned`, `TestScanWithoutALimitReadsEveryPage`, `TestScanFillsItsLimitPastOwnDeletes`, `TestScanThroughAFollower` | the client side, over HTTP on a 3-node cluster (pages of 2 keys in the paging test) |
+| `TestScanSeesItsOwnWrites`, `TestTruncatedScanCoversOnlyWhatItReturned`, `TestScanWithoutALimitReadsEveryPage`, `TestScanFillsItsLimitPastOwnDeletes`, `TestScanStopsWhenAFullPageEndsAtTheRangeEnd`, `TestScanThroughAFollower` | the client side, over HTTP on a 3-node cluster (pages of 2 keys in the paging test) |
 | `TestMinIsolationRefusesSnapshotCommits`, `TestRangeCheckMetrics` | the flag, through a follower and in-process; the new counters |
 | `TestPhantomDependsOnIsolation` | the booking demo over HTTP: 2 bookings under SI, 2 with point checks only, 1 under serializable |
 | `TestReadOnlyAnomaly` | Fekete's batch and receipts |
@@ -298,7 +298,7 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 
 **The bank, serializable, with bookings.** The M8 bank workload got a fourth kind of client: a **booker** picks one of 4 slots, scans it, books it if it is empty and cancels the booking if it isn't. The auditors scan all bookings at their snapshot and check every slot has at most one. It runs with `--min-isolation serializable` on the M3 unreliable transport, with the nemesis crashing and partitioning replicas, the bank shard's leader crashed every 0.7 s, and the shard moved between groups twice. One run: 158 commits, 63 `write_conflict` and 5 `read_range_conflict` aborts, 26 unknown outcomes, 26 bookings and 26 cancellations, 142 audits all at 800 and never a double booking, 19 leader kills, 2 moves. The same bookers under snapshot isolation on a healthy cluster double-book within 3 s (204 audits saw it). No commit or audit counts are asserted: those floors were what made earlier tests flaky.
 
-`go test -race -short ./...`: 34 new tests. The kvraft package takes 177 s on CI under `-race` (157 s before M9c), most of it the new fault run; the 300 s limit is still some way off, but it is the package to watch.
+`go test -race -short ./...`: 35 new tests. The kvraft package takes 177 s on CI under `-race` (157 s before M9c). Timed alone under `-race -short`, the new tests that start clusters take about 18 s (the serializable fault run 10.6 s, the SI bookings control 3.3 s, the two move tests 2.7 s, the phantom demo 0.9 s); the 300 s limit is still some way off, but it is the package to watch.
 
 ## What went wrong on the way
 
@@ -309,6 +309,7 @@ The driver (`history_test.go`) runs on one server without the network, so it is 
 | Design trap: validating to the end of the stored feed | Replay over a store that is ahead (M8 review) sees future events | Read up to the applied clock; the negative run of the replay test fails at entry 3 |
 | `TestReadOnlyAnomaly` and `TestRangedCommitAfterTrimAndVacuum` passed on the first run | Both behaviours came from earlier work: M8's point check catches Fekete's example, and the watermark already keeps the feed | Kept as tests of what the new design relies on; each has a reason in its own section |
 | Extending the shared `Txn` interface (`ScanPrefix`, `Delete`) | Adaptors live in `cmd/yad`, `internal/kvraft` tests and `deploy/e2e`, which CI compiles only without the `e2e` tag | `go vet -tags e2e ./deploy/e2e` locally |
+| A scan whose full page ended exactly at the range end failed with 400 | The next page would have started at `last key + \x00`, which equalled the end: an empty range, refused | Stop paging when the next start reaches the end; `TestScanStopsWhenAFullPageEndsAtTheRangeEnd` |
 | A scan with a limit returned one page | The covered range was right, so commits were safe, but "0 means everything" quietly meant 1000, and a page thinned out by the transaction's own deletes looked complete | `Scan` pages until it has `limit` keys or the range ends; limit 0 reads every page |
 | Plan said "M8's point-only check fails" for the demo | M8's mode no longer exists as a level | A test-only server option `skipRangeValidation` is the M8 behaviour, used by the demo test, the checker's negative control and nothing else |
 

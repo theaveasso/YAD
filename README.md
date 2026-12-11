@@ -245,7 +245,9 @@ go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo write-skew
 
 Isolation is chosen per transaction, so the `serializable` guarantee holds only when
 **every** transaction that writes those keys uses it: a serializable alice and a
-snapshot-isolation bob can still write skew.
+snapshot-isolation bob can still write skew. Since M9c `serializable` also checks
+scanned ranges (phantoms), and `--min-isolation serializable` makes every writer
+serializable: see "Serializable transactions" below.
 
 | HTTP | What it does |
 |---|---|
