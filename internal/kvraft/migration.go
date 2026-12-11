@@ -6,7 +6,6 @@ import (
 	"log"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
@@ -19,7 +18,7 @@ type ConfigSource interface {
 
 // ShardTransport moves shards between groups.
 type ShardTransport interface {
-	FetchShard(ctx context.Context, servers []string, configNum, shard int) ([]kv.KV, map[uint64]uint64, error)
+	FetchShard(ctx context.Context, servers []string, configNum, shard int) (ShardPayload, error)
 	DeleteShard(ctx context.Context, servers []string, configNum, shard int) error
 }
 
@@ -89,10 +88,10 @@ func (server *Server) migrateOnce(proposedAt map[string]time.Time) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), shardStepTimeout)
-			pairs, lastSequence, err := server.options.ShardTransport.FetchShard(ctx, previousOwner, view.current.Num, shard)
+			payload, err := server.options.ShardTransport.FetchShard(ctx, previousOwner, view.current.Num, shard)
 			cancel()
 			if err == nil {
-				server.proposeOnce(proposedAt, Command{Operation: OperationInstallShard, ConfigNum: view.current.Num, Shard: shard, Pairs: pairs, LastSequence: lastSequence})
+				server.proposeOnce(proposedAt, Command{Operation: OperationInstallShard, ConfigNum: view.current.Num, Shard: shard, Pairs: payload.Pairs, LastSequence: payload.LastSequence, TxnState: payload.TxnState})
 			}
 		case shardConfirming:
 			if recentlyProposed(proposedAt, OperationShardConfirmed, view.current.Num, shard) {

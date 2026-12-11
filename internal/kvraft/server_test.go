@@ -12,7 +12,6 @@ import (
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/raft"
-	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 type testCluster struct {
@@ -130,7 +129,7 @@ func (cluster *testCluster) waitForValue(id int, key, want string) {
 	cluster.t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		value, err := cluster.stores[id].Get(storageKey(shardctrl.ShardOf([]byte(key)), []byte(key), 0))
+		value, err := newestStored(cluster.stores[id], key)
 		if want == "" && errors.Is(err, kv.ErrNotFound) {
 			return
 		}
@@ -139,7 +138,7 @@ func (cluster *testCluster) waitForValue(id int, key, want string) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	value, err := cluster.stores[id].Get(storageKey(shardctrl.ShardOf([]byte(key)), []byte(key), 0))
+	value, err := newestStored(cluster.stores[id], key)
 	cluster.t.Fatalf("node %d: %q = %q, %v; want %q", id, key, value, err, want)
 }
 

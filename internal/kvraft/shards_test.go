@@ -95,7 +95,7 @@ func TestInstallShardOnceWithItsDuplicateTable(t *testing.T) {
 		t.Fatalf("shard %d is %v, want pulling", shard, server.state.Status[shard])
 	}
 	key := keyInShard(shard)
-	pairs := []kv.KV{{Key: storageKey(shard, key, 0), Value: []byte("moved")}}
+	pairs := []kv.KV{{Key: storageKey(shard, key, 1), Value: encodeVersion([]byte("moved"), false)}}
 	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 1, Shard: shard, Pairs: pairs})
 	if server.state.Status[shard] != shardPulling {
 		t.Fatal("an install for an old config was applied")
@@ -104,7 +104,7 @@ func TestInstallShardOnceWithItsDuplicateTable(t *testing.T) {
 	if server.state.Status[shard] != shardConfirming {
 		t.Fatalf("shard is %v after install, want confirming", server.state.Status[shard])
 	}
-	later := []kv.KV{{Key: storageKey(shard, key, 0), Value: []byte("second install")}}
+	later := []kv.KV{{Key: storageKey(shard, key, 2), Value: encodeVersion([]byte("second install"), false)}}
 	server.applyCommand(Command{Operation: OperationInstallShard, ConfigNum: 2, Shard: shard, Pairs: later})
 	if result := server.applyCommand(Command{Operation: OperationGet, Key: key}); string(result.value) != "moved" {
 		t.Fatalf("value %q, want the first install's", result.value)
@@ -127,16 +127,16 @@ func TestDeleteShardOnlyFromHandoff(t *testing.T) {
 	put(server, string(key), "old", 9, 1)
 	server.applyCommand(Command{Operation: OperationReconfigure, Config: splitConfig(2, 1, 2)})
 
-	pairs, lastSequence, err := server.shardForTransfer(1, shard)
+	payload, err := server.shardForTransfer(1, shard)
 	if !errors.Is(err, errShardGone) {
 		t.Fatalf("transfer for config 1: %v, want errShardGone", err)
 	}
-	if _, _, err := server.shardForTransfer(3, shard); !errors.Is(err, errConfigNotReached) {
+	if _, err := server.shardForTransfer(3, shard); !errors.Is(err, errConfigNotReached) {
 		t.Fatalf("transfer for config 3: %v, want errConfigNotReached", err)
 	}
-	pairs, lastSequence, err = server.shardForTransfer(2, shard)
-	if err != nil || len(pairs) != 1 || lastSequence[9] != 1 {
-		t.Fatalf("transfer = %v, %v, %v", pairs, lastSequence, err)
+	payload, err = server.shardForTransfer(2, shard)
+	if err != nil || len(payload.Pairs) != 1 || payload.LastSequence[9] != 1 || payload.TxnState.Clock != 1 {
+		t.Fatalf("transfer = %+v, %v", payload, err)
 	}
 
 	if result := server.applyCommand(Command{Operation: OperationDeleteShard, ConfigNum: 3, Shard: shard}); !errors.Is(result.err, errConfigNotReached) {
@@ -151,7 +151,7 @@ func TestDeleteShardOnlyFromHandoff(t *testing.T) {
 	if result := server.applyCommand(Command{Operation: OperationDeleteShard, ConfigNum: 2, Shard: shard}); result.err != nil {
 		t.Fatalf("a repeated delete must report success: %v", result.err)
 	}
-	if _, _, err := server.shardForTransfer(2, shard); !errors.Is(err, errShardGone) {
+	if _, err := server.shardForTransfer(2, shard); !errors.Is(err, errShardGone) {
 		t.Fatalf("transfer after delete: %v, want errShardGone", err)
 	}
 }

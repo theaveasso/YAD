@@ -23,9 +23,11 @@ const (
 	InternalTokenHeader = "X-YAD-Internal-Token"
 )
 
-type shardPayload struct {
+// ShardPayload is a shard as it moves between groups: its stored versions and its per-client and transaction state.
+type ShardPayload struct {
 	Pairs        []kv.KV
 	LastSequence map[uint64]uint64
+	TxnState     shardTxnState
 }
 
 const transferTimeoutPerServer = time.Second
@@ -96,8 +98,8 @@ func (transport *HTTPShardTransport) post(ctx context.Context, url string) (*htt
 }
 
 // FetchShard asks the servers in turn, each for at most a second, for the shard as it was frozen at configNum.
-func (transport *HTTPShardTransport) FetchShard(ctx context.Context, servers []string, configNum, shard int) ([]kv.KV, map[uint64]uint64, error) {
-	var payload shardPayload
+func (transport *HTTPShardTransport) FetchShard(ctx context.Context, servers []string, configNum, shard int) (ShardPayload, error) {
+	var payload ShardPayload
 	err := transport.tryEach(ctx, servers, func(ctx context.Context, server string) error {
 		response, err := transport.post(ctx, shardURL(server, fetchShardPath, configNum, shard))
 		if err != nil {
@@ -107,13 +109,10 @@ func (transport *HTTPShardTransport) FetchShard(ctx context.Context, servers []s
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("kvraft: fetch shard %d from %s: status %d", shard, server, response.StatusCode)
 		}
-		payload = shardPayload{}
+		payload = ShardPayload{}
 		return gob.NewDecoder(response.Body).Decode(&payload)
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return payload.Pairs, payload.LastSequence, nil
+	return payload, err
 }
 
 // DeleteShard asks the servers until their leader has committed the deletion.
@@ -159,13 +158,13 @@ func registerShardHandlers(mux *http.ServeMux, server *Server) {
 			http.Error(response, err.Error(), http.StatusBadRequest)
 			return
 		}
-		pairs, lastSequence, err := server.shardForTransfer(configNum, shard)
+		payload, err := server.shardForTransfer(configNum, shard)
 		if err != nil {
 			http.Error(response, err.Error(), http.StatusConflict)
 			return
 		}
 		var buffer bytes.Buffer
-		if err := gob.NewEncoder(&buffer).Encode(shardPayload{Pairs: pairs, LastSequence: lastSequence}); err != nil {
+		if err := gob.NewEncoder(&buffer).Encode(payload); err != nil {
 			http.Error(response, err.Error(), http.StatusInternalServerError)
 			return
 		}

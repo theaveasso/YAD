@@ -6,7 +6,6 @@ import (
 
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/raft"
-	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 func applyAt(t *testing.T, server *Server, index int, command Command) {
@@ -110,5 +109,5 @@ func TestKVSnapshotRestart(t *testing.T) {
 }
 
 func storedValue(store *memstore.Store, key string) ([]byte, error) {
-	return store.Get(storageKey(shardctrl.ShardOf([]byte(key)), []byte(key), 0))
+	return newestStored(store, key)
 }

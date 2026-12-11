@@ -32,6 +32,7 @@ type Command struct {
 	Shard        int
 	Pairs        []kv.KV
 	LastSequence map[uint64]uint64
+	TxnState     shardTxnState
 }
 
 func encodeCommand(command Command) ([]byte, error) {

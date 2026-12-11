@@ -45,6 +45,7 @@ type ServerOptions struct {
 
 	unsafeLocalReads    bool
 	dropMovedDuplicates bool
+	dropMovedTxnState   bool
 }
 
 type Server struct {
@@ -128,7 +129,9 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	}
 	shard := shardctrl.ShardOf(command.Key)
 	if server.options.unsafeLocalReads && command.Operation == OperationGet {
-		return server.store.Get(storageKey(shard, command.Key, 0))
+		server.stateMu.RLock()
+		defer server.stateMu.RUnlock()
+		return server.newestValue(shard, command.Key)
 	}
 	if server.IsLeader() && !server.serves(shard) {
 		return nil, ErrWrongGroup

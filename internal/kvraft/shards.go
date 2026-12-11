@@ -37,6 +37,7 @@ type groupState struct {
 	Previous     shardctrl.Config
 	Status       [shardctrl.NumShards]shardStatus
 	LastSequence [shardctrl.NumShards]map[uint64]uint64
+	Txn          [shardctrl.NumShards]shardTxnState
 }
 
 func newGroupState() groupState {
@@ -117,20 +118,16 @@ func (server *Server) applyClientCommand(command Command) applyResult {
 		result.err = ErrWrongGroup
 		return result
 	}
-	key := storageKey(shard, command.Key, 0)
 	if command.Operation == OperationGet {
-		result.value, result.err = server.store.Get(key)
+		result.value, result.err = server.newestValue(shard, command.Key)
 		return result
 	}
 	if state.isDuplicate(shard, command) {
 		return result
 	}
 	state.remember(shard, command)
-	if command.Operation == OperationPut {
-		result.err = server.store.Put(key, command.Value)
-	} else {
-		result.err = server.store.Delete(key)
-	}
+	write := TxnWrite{Key: command.Key, Value: command.Value, Delete: command.Operation == OperationDelete}
+	_, result.err = server.writeVersions(shard, []TxnWrite{write})
 	return result
 }
 
@@ -147,6 +144,10 @@ func (server *Server) applyInstallShard(command Command) {
 	state.LastSequence[command.Shard] = maps.Clone(command.LastSequence)
 	if server.options.dropMovedDuplicates {
 		state.LastSequence[command.Shard] = nil
+	}
+	state.Txn[command.Shard] = command.TxnState.clone()
+	if server.options.dropMovedTxnState {
+		state.Txn[command.Shard] = shardTxnState{}
 	}
 	state.Status[command.Shard] = shardConfirming
 	server.shardsInstalled.Add(1)
@@ -173,6 +174,7 @@ func (server *Server) applyDeleteShard(command Command) error {
 		panic(err)
 	}
 	state.LastSequence[command.Shard] = nil
+	state.Txn[command.Shard] = shardTxnState{}
 	state.Status[command.Shard] = shardAbsent
 	return nil
 }
@@ -200,22 +202,22 @@ func (server *Server) applyCommand(command Command) applyResult {
 	return applyResult{requestID: command.RequestID}
 }
 
-func (server *Server) shardForTransfer(configNum, shard int) ([]kv.KV, map[uint64]uint64, error) {
+func (server *Server) shardForTransfer(configNum, shard int) (ShardPayload, error) {
 	server.stateMu.RLock()
 	defer server.stateMu.RUnlock()
 	state := &server.state
 	if state.Current.Num < configNum {
-		return nil, nil, errConfigNotReached
+		return ShardPayload{}, errConfigNotReached
 	}
 	if state.Current.Num > configNum || state.Status[shard] != shardHandoff {
-		return nil, nil, errShardGone
+		return ShardPayload{}, errShardGone
 	}
 	start, end := shardRange(shard)
 	pairs, err := server.store.Scan(start, end)
 	if err != nil {
-		return nil, nil, err
+		return ShardPayload{}, err
 	}
-	return pairs, maps.Clone(state.LastSequence[shard]), nil
+	return ShardPayload{Pairs: pairs, LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: state.Txn[shard].clone()}, nil
 }
 
 type batchWriter interface {
