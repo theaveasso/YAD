@@ -93,6 +93,16 @@ kubectl --context kind-yad logs yad-1 | grep restore
 | `--s3-endpoint` | e.g. `http://floci:4566`; empty means AWS for `--s3-region` |
 | `--s3-region` | Default `us-east-1` |
 
+Startup with an empty disk: S3 unreachable → the node exits and Kubernetes
+retries; no readable snapshot but the cluster has committed before (marker
+`cluster/initialised`) → it starts empty and waits for the leader; nothing in the
+bucket → a new cluster, normal start. A leader that loses contact with a majority
+steps down (check-quorum).
+
+**Known stall:** if two of the three disks are wiped and the leader was one of
+them, both restored nodes wait and the survivor can't win alone, so there is no
+leader. Recovery (acknowledged writes may be lost): `make down`, `make up`, reload.
+
 The login comes from `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`; on Kubernetes
 these are a Secret made from `FLOCI_*` in `.env`. Metrics:
 `yad_snapshot_uploads_total{outcome}` and `yad_snapshot_restored_index`, both on
