@@ -246,7 +246,7 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	for _, count := range writeCounts {
 		report.writes += count
 	}
-	cluster.waitSettledWhere(func(shardctrl.Config) bool { return true })
+	cluster.waitSettled(30 * time.Second)
 	slowDelay.Store(0)
 	slowPaused.Store(false)
 
@@ -328,6 +328,7 @@ func TestChangeFeedTrimsAndResyncsUnderFaults(t *testing.T) {
 func TestChangeFeedCatchesALostMove(t *testing.T) {
 	options := feedFaultOptions()
 	options.dropMovedFeed = true
+	options.VersionRetention = time.Minute
 	report := runFeedUnderFaults(t, options, nemesisDuration(), false)
 	if report.moves == 0 {
 		t.Fatal("the shard never moved, so nothing could be dropped")
