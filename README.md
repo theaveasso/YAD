@@ -327,6 +327,61 @@ without `read=`. `--lease-reads=false` makes `read=lease` use ReadIndex (chart
 `yad_read_duration_seconds{path}`, `yad_raft_lease_held`; dashboard panels "Reads
 per second by path", "Read latency p99 by path", "Leader lease held".
 
+### Serializable transactions: range scans and phantoms
+
+A transaction can **scan** a key range at its snapshot. A range has to stay
+inside one `{tag}` (so inside one shard): a prefix like `{room-1}12:00/`, or
+`[start, end)` with both ends under the same tag.
+
+```sh
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080
+> begin {room-1}x serializable
+> scan {room-1}12:00/           # 0 keys: the room is free
+> put {room-1}12:00/alice booked
+> commit                        # COMMITTED, or ABORTED: read_range_conflict
+
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo phantom
+```
+
+`serializable` now checks, when the commit is applied, that no transaction that
+committed after this one's snapshot wrote a key it read **or a key inside a range
+it scanned**. A new key that appears inside a scanned range is a **phantom**: no
+key that was read covers it, so M8's check missed it. The commit check reads the
+shard's change feed between the snapshot and the commit, so it knows every key
+written in between.
+
+| Two people each scan "bookings for room 1 at 12:00", find none, and book | Result |
+|---|---|
+| `snapshot` | both commit: the room is double-booked |
+| `serializable` with M8's check (point reads only) | both commit: the new booking is a phantom |
+| `serializable` (M9c) | the second one aborts with `read_range_conflict` |
+
+Every committed serializable transaction behaves as if it ran alone at its commit
+point in the log, so the commit order is a serial order. A read-only transaction
+reads one snapshot, which is a prefix of that order, so it still commits without
+contacting the server. That holds only if **every** writer is serializable:
+start the servers with `--min-isolation serializable` (chart `minIsolation`) and a
+snapshot-isolation commit is refused with 400. Plain `PUT`/`DELETE` are still
+allowed, because a single blind write is serializable at its place in the log.
+The default stays `snapshot`, so the snapshot-isolation demos keep working.
+
+| HTTP | What it does |
+|---|---|
+| `GET /txn/scan?shard=S&snapshot=T&start=A&end=B&limit=N` | the keys in `[A, B)` visible at T (at most 1000 per page, `"more":true` if there are more), like a snapshot get: leader by default, any replica with `read=follower` |
+| `POST /txn/commit` | also takes `"ranges":[{"start":base64,"end":base64}]`, the ranges a serializable transaction scanned (a scan cut short by its limit covers only up to its last key) |
+
+The Go client's `txn.Scan(range, limit)` / `txn.ScanPrefix(prefix, limit)` reads
+page after page: limit 0 returns every key, and fewer keys than the limit means
+the range has no more.
+
+The commit check reads at most 4096 change-feed events; a serializable
+transaction with more commits than that between its snapshot and its commit
+aborts with `validation_too_long`. Metrics: `yad_txn_aborts_total{reason="read_range_conflict"}`,
+`yad_txn_range_checks_total`, `yad_txn_range_events_scanned_total`; dashboard
+panel "Serializable range checks". `internal/serialcheck` checks a history for
+serializability (a cycle in Adya's serialization graph); the tests run seeded
+random histories through it.
+
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you
 change the `kube-prometheus-stack` version, update

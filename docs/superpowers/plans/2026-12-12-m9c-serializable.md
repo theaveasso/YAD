@@ -46,37 +46,37 @@
 
 ### Task 1: KeyRange, range validation at commit
 **Files:** new `internal/kvraft/ranges.go` (`KeyRange{Start, End []byte}` JSON `start`/`end`, `PrefixRange(prefix []byte) KeyRange`, `prefixEnd`, `(KeyRange) valid() bool`, `(KeyRange) contains(key) bool`, `(server) rangeConflict(shard int, snapshot uint64, ranges []KeyRange) (string, error)`), `txn.go` (`Command.ReadRanges`, `checkSingleShard`, `commitConflict`, abort consts), `command.go`, tests `ranges_test.go`.
-- [ ] Tests: `TestRangeMustStayInsideOneTag` (no tag, empty tag, end past tag, end ≤ start → `ErrBadCommit`); `TestInsertIntoAReadRangeAborts` (`read_range_conflict`); `TestDeleteInsideAReadRangeAborts`; `TestWritesOutsideTheRangeCommit`; `TestSnapshotIsolationIgnoresRanges`; `TestSkipRangeValidationLetsThePhantomIn`; `TestRangeValidationFailsClosedOnAFeedHole`; `TestValidationTooLong`. FAIL → implement → PASS. Commit.
+- [x] Tests: `TestRangeMustStayInsideOneTag` (no tag, empty tag, end past tag, end ≤ start → `ErrBadCommit`); `TestInsertIntoAReadRangeAborts` (`read_range_conflict`); `TestDeleteInsideAReadRangeAborts`; `TestWritesOutsideTheRangeCommit`; `TestSnapshotIsolationIgnoresRanges`; `TestSkipRangeValidationLetsThePhantomIn`; `TestRangeValidationFailsClosedOnAFeedHole`; `TestValidationTooLong`. FAIL → implement → PASS. Commit.
 
 ### Task 2: replay, moves, GC
 **Files:** `replay_test.go`, `txn_move_test.go`/`sharded_test.go`, `vacuum_test.go`.
-- [ ] Extend `TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes` with ranged commits; `TestRangedTransactionSpansAShardMove`; `TestRangedCommitAfterTrimAndVacuum` (below watermark → `snapshot_too_old`; above → still `read_range_conflict`). Commit.
+- [x] Extend `TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes` with ranged commits; `TestRangedTransactionSpansAShardMove`; `TestRangedCommitAfterTrimAndVacuum` (below watermark → `snapshot_too_old`; above → still `read_range_conflict`). Commit.
 
 ### Task 3: snapshot scan (server, HTTP, routing)
 **Files:** `feedread.go` (extract `visibleRange(shard, at, start, end []byte, limit) (SnapshotPage, error)`), `txn.go` (`snapshotScan`), `command.go` (`OperationTxnScan = "txn-scan"`, `Command.End`), `txnhttp.go`, `httpapi.go` (`GET /txn/scan`), `server.go`, `feedhttp.go` (`commandShard`), `router.go` (`isFollowerRead`), `reads.go`.
-- [ ] Tests: `TestSnapshotScanSeesTheSnapshot` (later inserts/deletes invisible, tombstones skipped, limit + More); `TestScanThroughAFollower` (HTTP, `read=follower`); bad range → 400. Commit.
+- [x] Tests: `TestSnapshotScanSeesTheSnapshot` (later inserts/deletes invisible, tombstones skipped, limit + More); `TestScanThroughAFollower` (HTTP, `read=follower`); bad range → 400. Commit.
 
 ### Task 4: Go client, CLI, min-isolation
 **Files:** `txnclient.go` (`(*RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error)`, `ScanPrefix(prefix []byte, limit int)`), `server.go` (`ServerOptions.MinIsolation`, `ErrIsolationTooWeak`), `httpapi.go`, `cmd/yad/txn.go` (`scan <prefix> [limit]`), `cmd/yad-server/main.go` (`--min-isolation`), chart.
-- [ ] Tests: `TestTruncatedScanCoversOnlyWhatItReturned`; `TestScanSeesItsOwnWrites`; `TestMinIsolationRefusesSnapshotCommits` (plain put still fine); shell `scan`. Commit.
+- [x] Tests: `TestTruncatedScanCoversOnlyWhatItReturned`; `TestScanSeesItsOwnWrites`; `TestMinIsolationRefusesSnapshotCommits` (plain put still fine); shell `scan`. Commit.
 
 ### Task 5: phantom and read-only-anomaly demos
 **Files:** new `internal/txnworkload/phantom.go` (`RunPhantom(begin BeginWith, tag string, serializable bool) (PhantomResult, error)`), `txnworkload.Txn` gains `ScanPrefix`, `cmd/yad/phantom.go` (`--demo phantom`), tests `phantom_test.go` (kvraft, HTTP), `readonly_anomaly_test.go`.
-- [ ] `TestPhantomDependsOnIsolation`: SI → 2 bookings; serializable with `skipRangeValidation` → 2; serializable → 1, second `read_range_conflict`. `TestReadOnlyAnomaly` (Fekete batch/receipts): SI → report sees batch 1 closed and later a receipt appears in it; serializable → receipt txn aborts. Commit.
+- [x] `TestPhantomDependsOnIsolation`: SI → 2 bookings; serializable with `skipRangeValidation` → 2; serializable → 1, second `read_range_conflict`. `TestReadOnlyAnomaly` (Fekete batch/receipts): SI → report sees batch 1 closed and later a receipt appears in it; serializable → receipt txn aborts. Commit.
 
 ### Task 6: serializability checker + randomized histories
 **Files:** new `internal/serialcheck/check.go`, `check_test.go`; `internal/kvraft/history_test.go`.
-- [ ] Checker unit tests on hand-built histories (write skew cycle, phantom cycle, read-only anomaly cycle, an acyclic one, an aborted txn ignored). `TestRandomHistoriesAreSerializable` (fixed seeds, serializable, 0 cycles); `TestCheckerFindsCyclesWithoutValidation` (SI and `skipRangeValidation`: a cycle found within the fixed seeds). Abort counts logged per mode. Commit.
+- [x] Checker unit tests on hand-built histories (write skew cycle, phantom cycle, read-only anomaly cycle, an acyclic one, an aborted txn ignored). `TestRandomHistoriesAreSerializable` (fixed seeds, serializable, 0 cycles); `TestCheckerFindsCyclesWithoutValidation` (SI and `skipRangeValidation`: a cycle found within the fixed seeds). Abort counts logged per mode. Commit.
 
 ### Task 7: bank + bookings under faults, serializable
 **Files:** `internal/txnworkload/bank.go` (`Bookers`, scanning auditors check each slot ≤ 1 booking), `bank_test.go`.
-- [ ] `TestSerializableBankAndBookingsUnderFaults` (unreliable transport, nemesis, leader kills, two moves; serializable; no floors). Commit.
+- [x] `TestSerializableBankAndBookingsUnderFaults` (unreliable transport, nemesis, leader kills, two moves; serializable; no floors). Commit.
 
 ### Task 8: metrics, dashboard, e2e
-- [ ] Metrics test; dashboard panel; `TestE2EPhantomDependsOnIsolation`; `go vet -tags e2e ./deploy/e2e`. Commit.
+- [x] Metrics test; dashboard panel; `TestE2EPhantomDependsOnIsolation`; `go vet -tags e2e ./deploy/e2e`. Commit.
 
 ### Task 9: proof from zero
-- [ ] `make down`, `make up`, full e2e suite.
+- [x] `make down`, `make up`, full e2e suite.
 
 ### Task 10: docs
-- [ ] README section, journal `docs/journal/ch-m9c-serializable.md`, SVG, post draft (part 13).
+- [x] README section, journal `docs/journal/ch-m9c-serializable.md`, SVG, post draft (part 13).
