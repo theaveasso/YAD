@@ -137,7 +137,11 @@ func (server *Server) applyInstallShard(command Command) {
 		return
 	}
 	started := time.Now()
-	if err := writeAll(server.store, command.Pairs, nil); err != nil {
+	pairs := command.Pairs
+	if server.options.dropMovedFeed {
+		pairs = withoutFeed(pairs)
+	}
+	if err := writeAll(server.store, pairs, nil); err != nil {
 		panic(err)
 	}
 	log.Printf("group %d: installed shard %d at config %d: %d keys in %v", server.options.Group, command.Shard, command.ConfigNum, len(command.Pairs), time.Since(started).Round(time.Millisecond))
@@ -162,8 +166,7 @@ func (server *Server) applyDeleteShard(command Command) error {
 	if command.ConfigNum < state.Current.Num || state.Status[command.Shard] != shardHandoff {
 		return nil
 	}
-	start, end := shardRange(command.Shard)
-	pairs, err := server.store.Scan(start, end)
+	pairs, err := server.shardPairs(command.Shard)
 	if err != nil {
 		panic(err)
 	}
@@ -219,12 +222,32 @@ func (server *Server) shardForTransfer(configNum, shard int) (ShardPayload, erro
 	if state.Current.Num > configNum || state.Status[shard] != shardHandoff {
 		return ShardPayload{}, errShardGone
 	}
-	start, end := shardRange(shard)
-	pairs, err := server.store.Scan(start, end)
+	pairs, err := server.shardPairs(shard)
 	if err != nil {
 		return ShardPayload{}, err
 	}
 	return ShardPayload{Pairs: appliedVersions(pairs, state.clocks()), LastSequence: maps.Clone(state.LastSequence[shard]), TxnState: state.Txn[shard].clone()}, nil
+}
+
+func (server *Server) shardPairs(shard int) ([]kv.KV, error) {
+	start, end := shardRange(shard)
+	versions, err := server.store.Scan(start, end)
+	if err != nil {
+		return nil, err
+	}
+	feedStart, feedEnd := feedRange(shard)
+	events, err := server.store.Scan(feedStart, feedEnd)
+	return append(versions, events...), err
+}
+
+func withoutFeed(pairs []kv.KV) []kv.KV {
+	var kept []kv.KV
+	for _, pair := range pairs {
+		if _, _, err := parseFeedKey(pair.Key); err != nil {
+			kept = append(kept, pair)
+		}
+	}
+	return kept
 }
 
 type batchWriter interface {

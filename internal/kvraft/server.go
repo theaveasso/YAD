@@ -51,6 +51,7 @@ type ServerOptions struct {
 	dropMovedDuplicates    bool
 	dropMovedTxnState      bool
 	skipWriteConflictCheck bool
+	dropMovedFeed          bool
 }
 
 type Server struct {

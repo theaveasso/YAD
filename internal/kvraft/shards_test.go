@@ -135,7 +135,7 @@ func TestDeleteShardOnlyFromHandoff(t *testing.T) {
 		t.Fatalf("transfer for config 3: %v, want errConfigNotReached", err)
 	}
 	payload, err = server.shardForTransfer(2, shard)
-	if err != nil || len(payload.Pairs) != 1 || payload.LastSequence[9] != 1 || payload.TxnState.Clock != 1 {
+	if err != nil || len(payload.Pairs) != 2 || payload.LastSequence[9] != 1 || payload.TxnState.Clock != 1 {
 		t.Fatalf("transfer = %+v, %v", payload, err)
 	}
 
