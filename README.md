@@ -57,6 +57,8 @@ S3, then applies two OpenTofu stages:
 
 Try deleting the leader while watching the dashboard:
 
+![Deleting the leader pod: yad-2 takes over within one 5 s step and requests keep flowing](docs/images/leader-failover.gif)
+
 ```sh
 kubectl --context kind-yad delete pod yad-0
 ```
