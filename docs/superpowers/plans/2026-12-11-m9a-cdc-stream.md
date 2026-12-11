@@ -47,38 +47,38 @@
 
 ### Task 1: feed keys and event encoding
 **Files:** new `internal/kvraft/feed.go` (`feedKey`, `feedRange`, `parseFeedKey`, `ChangeEvent{Shard int; Ts uint64; Txn bool; Writes []TxnWrite}`, `encodeEvent`, `decodeEvent`), test `feed_test.go`.
-- [ ] Tests: key round trip and ordering (ts 1 < 2 < 256; shard 0 range < shard 1 range; feed ranges don't overlap any `shardRange`); event round trip (values, tombstones, empty value, txn flag); a truncated/unknown event is an error. FAIL → implement → PASS. Commit.
+- [x] Tests: key round trip and ordering (ts 1 < 2 < 256; shard 0 range < shard 1 range; feed ranges don't overlap any `shardRange`); event round trip (values, tombstones, empty value, txn flag); a truncated/unknown event is an error. FAIL → implement → PASS. Commit.
 
 ### Task 2: the state machine writes and serves the feed
 **Files:** `mvcc.go` (`writeVersions(shard, writes, txn)` adds the feed entry), `shards.go`/`txn.go` callers, `feed.go` (`server.changesAfter`, `ErrFeedTrimmed`, contiguity check, broadcast channel), `appliedVersions` → handles feed keys (drop ts > clock), `snapshot.go` format 9, `command.go` (operations `changes`, `changes-snapshot`, `trim-feed`; fields `After`, `Limit`, `Wait`, `FeedFloors`), `Execute` routes them.
-- [ ] Tests: `TestEveryWriteAppendsOneEvent` (put, delete, commit → positions 1,2,3, txn event holds all writes); `TestChangesStopAtTheClock` (feed entry above the clock on disk not returned); `TestChangesRefuseAHoleInTheFeed`; `TestChangesLongPollWakesOnWrite` (returns within the wait once a write applies; returns empty after the wait otherwise); `TestSnapshotRefusesFormat8`; `TestSnapshotKeepsTheFeed`; `TestChangesSnapshotAtTimestamp` (paged, at T sees old values after newer writes, 410 below watermark). FAIL → implement → PASS. Commit.
+- [x] Tests: `TestEveryWriteAppendsOneEvent` (put, delete, commit → positions 1,2,3, txn event holds all writes); `TestChangesStopAtTheClock` (feed entry above the clock on disk not returned); `TestChangesRefuseAHoleInTheFeed`; `TestChangesLongPollWakesOnWrite` (returns within the wait once a write applies; returns empty after the wait otherwise); `TestSnapshotRefusesFormat8`; `TestSnapshotKeepsTheFeed`; `TestChangesSnapshotAtTimestamp` (paged, at T sees old values after newer writes, 410 below watermark). FAIL → implement → PASS. Commit.
 
 ### Task 3: the feed moves with the shard
 **Files:** `shards.go` (`shardForTransfer` adds the feed range, `applyDeleteShard` deletes it, `applyInstallShard` notifies; `dropMovedFeed`).
-- [ ] Tests: `TestFeedMovesWithTheShard` (bare servers: transfer payload installs the feed; delete-shard removes it); `TestDeleteShardRemovesTheFeed`. Commit.
+- [x] Tests: `TestFeedMovesWithTheShard` (bare servers: transfer payload installs the feed; delete-shard removes it); `TestDeleteShardRemovesTheFeed`. Commit.
 
 ### Task 4: trimming
 **Files:** new `internal/kvraft/feedtrim.go` (leader loop, `applyTrimFeed`), `ServerOptions.ChangeRetention`.
-- [ ] Tests: `TestTrimNeverPassesTheWatermark`; `TestTrimIsBoundedPerEntry`; `TestTrimSkipsShardsNotServed`; reading below the floor → `ErrFeedTrimmed`. Commit.
+- [x] Tests: `TestTrimNeverPassesTheWatermark`; `TestTrimIsBoundedPerEntry`; `TestTrimSkipsShardsNotServed`; reading below the floor → `ErrFeedTrimmed`. Commit.
 
 ### Task 5: HTTP, routing, Go client, consumer
 **Files:** `httpapi.go` (`GET /changes/{shard}`, `GET /changes/{shard}/snapshot`, metrics), `router.go` (`commandShard`), `forward.go` (410 mapping by error), new `feedhttp.go`, new `feedclient.go` (`RemoteStore.Changes`, `ChangesSnapshot`, `Follow`, `FeedHandler`).
-- [ ] Tests (`newHTTPCluster`): `TestChangesThroughAFollower`; `TestConsumerRebuildsTheStateFromTheFeed`; `TestConsumerResyncsAfterTrim` (short retention; `Follow` starting at 0 after trimming resyncs and ends equal); `TestCDCMetrics`; bad shard → 400. Commit.
+- [x] Tests (`newHTTPCluster`): `TestChangesThroughAFollower`; `TestConsumerRebuildsTheStateFromTheFeed`; `TestConsumerResyncsAfterTrim` (short retention; `Follow` starting at 0 after trimming resyncs and ends equal); `TestCDCMetrics`; bad shard → 400. Commit.
 
 ### Task 6: the feed under faults (+ negative control)
 **Files:** new `internal/kvraft/cdc_faults_test.go`.
-- [ ] `TestChangeFeedUnderFaults`: sharded harness, unreliable transport, 2 groups, `MaxRaftStateBytes` small, short version retention; writers do puts, deletes and `{cdc}` transactions over 4 shards; nemesis + leader killer on the `{cdc}` shard + 2 moves of it; one live consumer per written shard plus a deliberately slow consumer of the `{cdc}` shard; after the writers stop, drain to the clock, then each consumer's map must equal the snapshot at its position and plain GETs; every event was `position+1`. `TestChangeFeedCatchesALostMove` (`dropMovedFeed`, slow consumer behind at the move → gap detected). Commit.
+- [x] `TestChangeFeedUnderFaults`: sharded harness, unreliable transport, 2 groups, `MaxRaftStateBytes` small, short version retention; writers do puts, deletes and `{cdc}` transactions over 4 shards; nemesis + leader killer on the `{cdc}` shard + 2 moves of it; one live consumer per written shard plus a deliberately slow consumer of the `{cdc}` shard; after the writers stop, drain to the clock, then each consumer's map must equal the snapshot at its position and plain GETs; every event was `position+1`. `TestChangeFeedCatchesALostMove` (`dropMovedFeed`, slow consumer behind at the move → gap detected). Commit.
 
 ### Task 7: CLI
 **Files:** new `cmd/yad/watch.go`, `cmd/yad/cdcdemo.go`, `main.go` flags, tests with an httptest-backed fake or the real kvraft test cluster.
-- [ ] FAIL → implement → PASS. Commit.
+- [x] FAIL → implement → PASS. Commit.
 
 ### Task 8: dashboard + e2e
 **Files:** `deploy/helm/yad/dashboards/yad.json`, new `deploy/e2e/cdc_test.go`: `TestE2EChangeFeedSurvivesLeaderKillAndMove` (consumer on a `{cdc-…}` shard through 127.0.0.1:8080, writers, leader pod deleted, shard moved with `/ctrl/move` and moved back; consumer state = snapshot at its position; events contiguous; Prometheus sees `yad_cdc_events_sent_total` grow).
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 9: proof from zero
-- [ ] `make down`, `make up` (timed), `go test -tags e2e -count=1 -v -timeout 40m ./deploy/e2e` → all PASS.
+- [x] `make down`, `make up` (timed), `go test -tags e2e -count=1 -v -timeout 40m ./deploy/e2e` → all PASS.
 
 ### Task 10: docs
-- [ ] README section, journal `docs/journal/ch-m9a-cdc.md`, SVG of the derived-view demo, post draft (part 11).
+- [x] README section, journal `docs/journal/ch-m9a-cdc.md`, SVG of the derived-view demo, post draft (part 11).
