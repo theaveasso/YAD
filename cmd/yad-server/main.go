@@ -22,12 +22,23 @@ import (
 
 func main() {
 	id := flag.Int("id", 0, "this node's ID")
+	idFromHostname := flag.Bool("id-from-hostname", false, "take the node ID from the number at the end of the hostname (yad-2 is node 2); overrides --id")
 	peersFlag := flag.String("peers", "0=127.0.0.1:7000,1=127.0.0.1:7001,2=127.0.0.1:7002", "Raft address of every node: id=host:port,...")
 	peerHTTPFlag := flag.String("peer-http", "0=127.0.0.1:8000,1=127.0.0.1:8001,2=127.0.0.1:8002", "client-facing HTTP address of every node, used for leader redirects")
 	httpListen := flag.String("http", "", "HTTP listen address (default: this node's entry in --peer-http)")
 	dataDir := flag.String("dir", "", "data directory (default: ./data/node<id>)")
 	maxRaftState := flag.Int("max-raft-state", 1<<20, "snapshot once the Raft state grows past this many bytes (0 = never)")
 	flag.Parse()
+
+	if *idFromHostname {
+		hostname, err := os.Hostname()
+		if err != nil {
+			log.Fatalf("yad-server: %v", err)
+		}
+		if *id, err = nodeIDFromHostname(hostname); err != nil {
+			log.Fatalf("yad-server: %v", err)
+		}
+	}
 
 	if err := run(*id, *peersFlag, *peerHTTPFlag, *httpListen, *dataDir, *maxRaftState); err != nil {
 		log.Fatalf("yad-server: %v", err)
