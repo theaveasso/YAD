@@ -13,7 +13,6 @@ import (
 const uploadTimeout = time.Minute
 
 // Uploader sends this node's snapshots to the archive on its own goroutine.
-// A snapshot offered while another waits replaces it: only the newest matters.
 type Uploader struct {
 	archive *Archive
 	nodeID  int

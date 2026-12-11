@@ -6,9 +6,7 @@ import (
 	"errors"
 )
 
-// SeedFromSnapshot gives an empty persister the starting state of a node
-// restored from a snapshot taken at index in term. The node then waits for a
-// leader before it votes or campaigns.
+// SeedFromSnapshot writes a restored node's starting state into an empty persister.
 func SeedFromSnapshot(persister Persister, index, term int, data []byte) error {
 	existing, err := persister.ReadState()
 	if err != nil {

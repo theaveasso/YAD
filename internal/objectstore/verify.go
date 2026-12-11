@@ -10,8 +10,7 @@ import (
 
 var errBadSignature = errors.New("objectstore: signature does not match")
 
-// Verify checks a signed request the way S3 does: it signs the request again
-// with credentials and compares, and checks body against X-Amz-Content-Sha256.
+// Verify re-signs a request with credentials and reports whether it matches, as S3 does.
 func Verify(request *http.Request, body []byte, credentials Credentials) error {
 	authorization := request.Header.Get("Authorization")
 	credentialField := authorizationField(authorization, "Credential=")

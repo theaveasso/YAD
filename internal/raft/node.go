@@ -540,8 +540,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
 }
 
-// Snapshot replaces the log up to index with data and reports the term of
-// that entry; taken is false when index is already snapshotted or not committed.
+// Snapshot replaces the log up to index with data and reports that entry's term.
 func (node *Node) Snapshot(index int, data []byte) (term int, taken bool) {
 	node.mu.Lock()
 	defer node.mu.Unlock()

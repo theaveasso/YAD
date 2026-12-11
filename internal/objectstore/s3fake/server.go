@@ -1,5 +1,4 @@
-// Package s3fake is an in-memory S3 for tests: PutObject, GetObject and
-// ListObjectsV2 with path-style URLs, and every signature is checked.
+// Package s3fake is an in-memory S3 for tests that checks every signature.
 package s3fake
 
 import (

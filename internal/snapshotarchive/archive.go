@@ -1,5 +1,4 @@
-// Package snapshotarchive keeps Raft snapshots in an object store such as S3,
-// so a node that lost its disk can start from the newest one.
+// Package snapshotarchive keeps Raft snapshots in an object store such as S3.
 package snapshotarchive
 
 import (
@@ -71,8 +70,7 @@ func (archive *Archive) Upload(ctx context.Context, snapshot Snapshot) error {
 	return archive.store.Put(ctx, objectKey(snapshot), snapshot.Data)
 }
 
-// Newest finds the snapshot with the highest index (then term) from any node
-// and downloads it. found is false when the archive is empty.
+// Newest downloads the snapshot with the highest index (then term) from any node.
 func (archive *Archive) Newest(ctx context.Context) (snapshot Snapshot, found bool, err error) {
 	keys, err := archive.store.List(ctx, keyPrefix)
 	if err != nil {

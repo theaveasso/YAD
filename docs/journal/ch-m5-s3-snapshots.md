@@ -145,7 +145,7 @@ Two details the tests pin:
 
 With the fix, step 4 elects nobody; when L comes back, it leads again and X ends up on all three.
 
-**What's still not covered:** before the wipe, the node might have voted in a term *higher* than the leader's term when it catches up. It can't know. The textbook fix is for a wiped node to rejoin as a **new member** (new ID, Raft membership change), which YAD doesn't have yet. In practice this needs a candidate that lost an election in a higher term while the old leader kept leading, plus the wipe at that moment.
+**What's still not covered:** the node can't tell a current leader from an **old one that is cut off** from the rest. Say the old leader D lost its job in a later term but doesn't know yet, and its log lacks X. The restored node hears D first, finds nothing missing compared with *D's* commit index, stops waiting, and from then on votes normally. D and the restored node could then elect D again without X: a lost committed write. Before the wipe the node would have known better (it had acknowledged X and voted in the later term); after the wipe it has nothing to check against. The textbook fix is for a wiped node to rejoin as a **new member** (new ID, Raft membership change), which YAD doesn't have yet. It needs a stale leader, a partition and a wipe at the same moment.
 
 ---
 
@@ -178,7 +178,7 @@ Deleting a PVC while its pod runs: Kubernetes only marks it for deletion until t
 
 - **Old snapshots are never deleted** from the bucket. `make down` wipes it; a long-lived cluster would need pruning (keep the newest few per node).
 - **If the whole cluster loses its disks but the bucket survives**, every node restores and waits for a leader that never comes. Full-cluster restore from S3 is M9d.
-- **The vote-in-a-higher-term hole** above; the real fix is membership changes.
+- **The stale-leader hole** above (a restored node can end its wait on an old, cut-off leader); the real fix is rejoining as a new member via membership changes.
 - **No real AWS run yet.** With an empty `--s3-endpoint` the client uses `https://s3.<region>.amazonaws.com`, and the signing matches AWS's vectors, but it has never talked to AWS.
 - Each snapshot re-encodes the whole store (from M3), so upload size grows with the data, not with what changed. SSTable-level upload is a later idea.
 - **Next (M6): Chaos Mesh** kills and partitions pods without warning, with the linearizability checker running against the cluster.
