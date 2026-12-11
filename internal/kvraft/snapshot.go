@@ -33,13 +33,22 @@ func restoreSnapshot(store kv.Store, data []byte) (map[uint64]uint64, error) {
 	if err != nil {
 		return nil, err
 	}
+	current := make(map[string][]byte, len(existing))
 	for _, pair := range existing {
-		if err := store.Delete(pair.Key); err != nil {
+		current[string(pair.Key)] = pair.Value
+	}
+	for _, pair := range snapshot.Pairs {
+		value, found := current[string(pair.Key)]
+		delete(current, string(pair.Key))
+		if found && bytes.Equal(value, pair.Value) {
+			continue
+		}
+		if err := store.Put(pair.Key, pair.Value); err != nil {
 			return nil, err
 		}
 	}
-	for _, pair := range snapshot.Pairs {
-		if err := store.Put(pair.Key, pair.Value); err != nil {
+	for leftover := range current {
+		if err := store.Delete([]byte(leftover)); err != nil {
 			return nil, err
 		}
 	}
