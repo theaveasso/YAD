@@ -113,3 +113,9 @@ func (transport *FaultyTransport) InstallSnapshot(ctx context.Context, peerID in
 		return transport.inner.InstallSnapshot(deliveryCtx, peerID, args)
 	})
 }
+
+func (transport *FaultyTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	return sendWithFaults(ctx, transport.plan(), func(deliveryCtx context.Context) (ReadIndexReply, error) {
+		return transport.inner.ReadIndex(deliveryCtx, peerID, args)
+	})
+}

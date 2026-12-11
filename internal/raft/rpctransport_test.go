@@ -59,6 +59,10 @@ func (answeringHandler) HandleInstallSnapshot(args InstallSnapshotArgs) InstallS
 	return InstallSnapshotReply{Term: args.Term}
 }
 
+func (answeringHandler) HandleReadIndex(args ReadIndexArgs) ReadIndexReply {
+	return ReadIndexReply{Term: args.Term}
+}
+
 func TestRPCTransportRecoversFromSilentPeer(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

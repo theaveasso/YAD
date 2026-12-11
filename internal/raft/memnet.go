@@ -131,3 +131,9 @@ func (transport *memTransport) InstallSnapshot(ctx context.Context, peerID int, 
 		return handler.HandleInstallSnapshot(args)
 	})
 }
+
+func (transport *memTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	return call(ctx, transport, peerID, func(handler RPCHandler) ReadIndexReply {
+		return handler.HandleReadIndex(args)
+	})
+}

@@ -77,3 +77,8 @@ func TestFaultyLateRequestStillDelivered(t *testing.T) {
 		t.Fatal("a request whose sender gave up was never delivered: late, out-of-order arrivals are not simulated")
 	}
 }
+
+func (transport *countingTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	transport.delivered.Add(1)
+	return ReadIndexReply{}, nil
+}

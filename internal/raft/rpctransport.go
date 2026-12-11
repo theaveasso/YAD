@@ -27,6 +27,11 @@ func (service *raftService) InstallSnapshot(args InstallSnapshotArgs, reply *Ins
 	return nil
 }
 
+func (service *raftService) ReadIndex(args ReadIndexArgs, reply *ReadIndexReply) error {
+	*reply = service.handler.HandleReadIndex(args)
+	return nil
+}
+
 func ServeRPC(listener net.Listener, handler RPCHandler) {
 	server := rpc.NewServer()
 	if err := server.RegisterName("Raft", &raftService{handler: handler}); err != nil {
@@ -139,5 +144,11 @@ func (transport *RPCTransport) AppendEntries(ctx context.Context, peerID int, ar
 func (transport *RPCTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
 	var reply InstallSnapshotReply
 	err := transport.call(ctx, peerID, "Raft.InstallSnapshot", args, &reply)
+	return reply, err
+}
+
+func (transport *RPCTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	var reply ReadIndexReply
+	err := transport.call(ctx, peerID, "Raft.ReadIndex", args, &reply)
 	return reply, err
 }

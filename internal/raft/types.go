@@ -71,16 +71,31 @@ type InstallSnapshotReply struct {
 	Term int
 }
 
+// ReadIndexArgs asks the leader for an index a linearizable read may be served at.
+type ReadIndexArgs struct {
+	Term int
+}
+
+// ReadIndexReply carries the leader's confirmed commit index; NotReady means it has no entry of its term committed yet.
+type ReadIndexReply struct {
+	Term     int
+	Index    int
+	Ok       bool
+	NotReady bool
+}
+
 type Transport interface {
 	RequestVote(ctx context.Context, peerID int, args RequestVoteArgs) (RequestVoteReply, error)
 	AppendEntries(ctx context.Context, peerID int, args AppendEntriesArgs) (AppendEntriesReply, error)
 	InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error)
+	ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error)
 }
 
 type RPCHandler interface {
 	HandleRequestVote(args RequestVoteArgs) RequestVoteReply
 	HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply
+	HandleReadIndex(args ReadIndexArgs) ReadIndexReply
 }
 
 type Config struct {

@@ -39,6 +39,11 @@ type Node struct {
 	matchIndex  map[int]int
 	lastReply   map[int]time.Time
 
+	ackedSendTime map[int]time.Time
+	ackedRound    map[int]uint64
+	readRound     uint64
+	readAcks      chan struct{}
+
 	electionDeadline  time.Time
 	lastLeaderContact time.Time
 	lastHeartbeatSent time.Time
@@ -58,6 +63,9 @@ type persistentState struct {
 }
 
 func NewNode(config Config, transport Transport, persister Persister, applyCh chan<- ApplyMsg) (*Node, error) {
+	if err := checkLeaseConfig(config); err != nil {
+		return nil, err
+	}
 	node := &Node{
 		config:     config,
 		transport:  transport,
@@ -71,6 +79,9 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		nextIndex:  map[int]int{},
 		matchIndex: map[int]int{},
 		lastReply:  map[int]time.Time{},
+
+		ackedSendTime: map[int]time.Time{},
+		ackedRound:    map[int]uint64{},
 		stopCh:     make(chan struct{}),
 	}
 	state, err := persister.ReadState()
@@ -234,6 +245,7 @@ func (node *Node) hasQuorumContact(now time.Time) bool {
 func (node *Node) stepDownWithoutQuorum() {
 	node.role = Follower
 	node.leaderID = -1
+	node.signalReadAcks()
 	node.resetElectionDeadline()
 }
 
@@ -245,6 +257,7 @@ func (node *Node) becomeFollower(term int) {
 		node.persist()
 	}
 	node.role = Follower
+	node.signalReadAcks()
 }
 
 func (node *Node) resetElectionDeadline() {
@@ -482,6 +495,8 @@ func (node *Node) becomeLeader() {
 		node.lastReply[peerID] = node.now()
 	}
 	node.lastHeartbeatSent = time.Time{}
+	node.ackedSendTime = map[int]time.Time{}
+	node.ackedRound = map[int]uint64{}
 }
 
 func (node *Node) sendHeartbeats() {
@@ -519,6 +534,7 @@ func (node *Node) replicateTo(peerID int) {
 			Entries:      node.entriesFrom(nextIndex),
 			LeaderCommit: node.commitIndex,
 		}
+		sent := heartbeatSend{at: node.now(), round: node.readRound}
 		node.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*2)
@@ -529,7 +545,7 @@ func (node *Node) replicateTo(peerID int) {
 		}
 
 		node.mu.Lock()
-		node.handleAppendEntriesReply(peerID, args, reply)
+		node.handleAppendEntriesReply(peerID, args, reply, sent)
 		retry := !reply.Success && node.role == Leader && node.currentTerm == args.Term && node.nextIndex[peerID] < nextIndex
 		node.mu.Unlock()
 		if !retry {
@@ -556,6 +572,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 		LastIncludedTerm:  node.snapshotTerm,
 		Data:              snapshot,
 	}
+	sent := heartbeatSend{at: node.now(), round: node.readRound}
 	node.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*4)
@@ -575,6 +592,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 		return
 	}
 	node.lastReply[peerID] = node.now()
+	node.noteAck(peerID, sent)
 	node.matchIndex[peerID] = max(node.matchIndex[peerID], args.LastIncludedIndex)
 	node.nextIndex[peerID] = node.matchIndex[peerID] + 1
 }
@@ -627,7 +645,7 @@ func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapsho
 	return InstallSnapshotReply{Term: node.currentTerm}
 }
 
-func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, reply AppendEntriesReply) {
+func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, reply AppendEntriesReply, sent heartbeatSend) {
 	if reply.Term > node.currentTerm {
 		node.becomeFollower(reply.Term)
 		return
@@ -637,6 +655,7 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 		return
 	}
 	node.lastReply[peerID] = node.now()
+	node.noteAck(peerID, sent)
 
 	if reply.Success {
 		matched := args.PrevLogIndex + len(args.Entries)

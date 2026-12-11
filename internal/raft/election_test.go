@@ -144,3 +144,7 @@ func TestStaleVoteReplyIgnored(t *testing.T) {
 	}
 	t.Fatal("did not become leader after a real majority (self + 1) in term 2")
 }
+
+func (transport *holdingTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	return ReadIndexReply{}, errUnreachable
+}

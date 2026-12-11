@@ -182,3 +182,7 @@ func TestRestoredNodeDoesNotElectWithoutCommittedEntry(t *testing.T) {
 		t.Fatalf("index %d: %d nodes applied %q, want 3 nodes with x", committedIndex, count, command)
 	}
 }
+
+func (transport *recordingTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
+	return ReadIndexReply{}, errUnreachable
+}

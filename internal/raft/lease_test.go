@@ -87,3 +87,116 @@ func TestFreshNodeVotesAtOnce(t *testing.T) {
 		t.Fatal("a node with no persisted state refused its first vote")
 	}
 }
+
+func newClockedLeader(t *testing.T, clock *manualClock, config Config, logTerms ...int) *Node {
+	t.Helper()
+	config.Clock = clock.Now
+	node, err := NewNode(config, nil, NewMemoryPersister(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range logTerms {
+		node.log = append(node.log, LogEntry{Term: term})
+	}
+	node.currentTerm = logTerms[len(logTerms)-1]
+	node.becomeLeader()
+	node.commitIndex = node.lastIndex()
+	return node
+}
+
+func ackHeartbeat(node *Node, peerID int, sent heartbeatSend) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	args := AppendEntriesArgs{Term: node.currentTerm, LeaderID: node.config.ID, PrevLogIndex: node.lastIndex()}
+	node.handleAppendEntriesReply(peerID, args, AppendEntriesReply{Term: node.currentTerm, Success: true}, sent)
+}
+
+func TestLeaseAnchorsAtSendTime(t *testing.T) {
+	clock := newManualClock()
+	config := DefaultConfig(0, threePeers)
+	leader := newClockedLeader(t, clock, config, 1)
+	if _, _, held := leader.LeaseRead(); held {
+		t.Fatal("a new leader held a lease before any heartbeat was acked")
+	}
+	sent := heartbeatSend{at: clock.Now()}
+	clock.Advance(30 * time.Millisecond)
+	ackHeartbeat(leader, 1, sent)
+
+	lease := config.ElectionTimeoutMin - config.MaxClockDrift
+	clock.Advance(lease - 30*time.Millisecond - time.Millisecond)
+	index, term, held := leader.LeaseRead()
+	if !held || index != 1 || term != 1 {
+		t.Fatalf("LeaseRead = %d, %d, %v just before the lease ends, want 1, 1, true", index, term, held)
+	}
+	clock.Advance(time.Millisecond)
+	if _, _, held := leader.LeaseRead(); held {
+		t.Fatal("the lease outlived send time + ElectionTimeoutMin - MaxClockDrift: it was anchored at the reply, not the send")
+	}
+}
+
+func TestNewLeaderHasNoLeaseUntilItCommits(t *testing.T) {
+	clock := newManualClock()
+	leader := newClockedLeader(t, clock, DefaultConfig(0, threePeers), 1, 1)
+	leader.mu.Lock()
+	leader.currentTerm = 2
+	leader.becomeLeader()
+	leader.mu.Unlock()
+	ackHeartbeat(leader, 1, heartbeatSend{at: clock.Now()})
+	if _, _, held := leader.LeaseRead(); held {
+		t.Fatal("held a lease with no entry of its own term committed: its commit index may miss acknowledged writes")
+	}
+	leader.mu.Lock()
+	leader.log = append(leader.log, LogEntry{Term: 2})
+	leader.commitIndex = leader.lastIndex()
+	leader.mu.Unlock()
+	if index, _, held := leader.LeaseRead(); !held || index != 3 {
+		t.Fatalf("LeaseRead = %d, %v after committing in its term, want 3, true", index, held)
+	}
+}
+
+func TestLeaseOffNeverHeld(t *testing.T) {
+	clock := newManualClock()
+	config := DefaultConfig(0, threePeers)
+	config.LeaseReads = false
+	leader := newClockedLeader(t, clock, config, 1)
+	ackHeartbeat(leader, 1, heartbeatSend{at: clock.Now()})
+	if _, _, held := leader.LeaseRead(); held {
+		t.Fatal("held a lease with LeaseReads off")
+	}
+}
+
+func TestDriftAsLongAsTheElectionTimeoutIsRefused(t *testing.T) {
+	config := DefaultConfig(0, threePeers)
+	config.MaxClockDrift = config.ElectionTimeoutMin
+	if _, err := NewNode(config, nil, NewMemoryPersister(), nil); err == nil {
+		t.Fatal("accepted a drift bound that leaves no lease at all")
+	}
+	config.LeaseReads = false
+	if _, err := NewNode(config, nil, NewMemoryPersister(), nil); err != nil {
+		t.Fatalf("with leases off the drift bound doesn't matter, got %v", err)
+	}
+}
+
+func waitForLease(t *testing.T, node *Node, want bool, limit time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
+	for time.Now().Before(deadline) {
+		if node.HoldsLease() == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("lease held = %v after %v, want %v", !want, limit, want)
+}
+
+func TestLeaseLapsesWithoutAcks(t *testing.T) {
+	cluster := newTestCluster(t, 3)
+	leaderID := cluster.checkOneLeader()
+	cluster.one("x", 3)
+	leader := cluster.node(leaderID)
+	waitForLease(t, leader, true, time.Second)
+
+	cluster.network.Disconnect(leaderID)
+	lease := leader.config.ElectionTimeoutMin - leader.config.MaxClockDrift
+	waitForLease(t, leader, false, lease+20*time.Millisecond)
+}

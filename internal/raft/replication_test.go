@@ -136,7 +136,7 @@ func TestAppendReplySuccessUpdatesIndexes(t *testing.T) {
 	node := leaderForUnitTest(3, 3, 3)
 	node.nextIndex[1], node.matchIndex[1] = 2, 0
 	args := AppendEntriesArgs{Term: 3, PrevLogIndex: 1, Entries: []LogEntry{{Term: 3}, {Term: 3}}}
-	node.handleAppendEntriesReply(1, args, AppendEntriesReply{Term: 3, Success: true})
+	node.handleAppendEntriesReply(1, args, AppendEntriesReply{Term: 3, Success: true}, heartbeatSend{})
 	if node.matchIndex[1] != 3 || node.nextIndex[1] != 4 {
 		t.Fatalf("matchIndex=%d nextIndex=%d, want 3 and 4", node.matchIndex[1], node.nextIndex[1])
 	}
@@ -149,12 +149,12 @@ func TestAppendReplyFailureBacksUp(t *testing.T) {
 	node := leaderForUnitTest(3, 3, 3)
 	node.nextIndex[1] = 3
 	args := AppendEntriesArgs{Term: 3, PrevLogIndex: 2}
-	node.handleAppendEntriesReply(1, args, AppendEntriesReply{Term: 3})
+	node.handleAppendEntriesReply(1, args, AppendEntriesReply{Term: 3}, heartbeatSend{})
 	if node.nextIndex[1] != 2 {
 		t.Fatalf("nextIndex = %d, want 2 after a refusal", node.nextIndex[1])
 	}
 	node.nextIndex[1] = 1
-	node.handleAppendEntriesReply(1, AppendEntriesArgs{Term: 3}, AppendEntriesReply{Term: 3})
+	node.handleAppendEntriesReply(1, AppendEntriesArgs{Term: 3}, AppendEntriesReply{Term: 3}, heartbeatSend{})
 	if node.nextIndex[1] != 1 {
 		t.Fatalf("nextIndex = %d, must never go below 1", node.nextIndex[1])
 	}
@@ -162,7 +162,7 @@ func TestAppendReplyFailureBacksUp(t *testing.T) {
 
 func TestAppendReplyHigherTermStepsDown(t *testing.T) {
 	node := leaderForUnitTest(3)
-	node.handleAppendEntriesReply(1, AppendEntriesArgs{Term: 3}, AppendEntriesReply{Term: 5})
+	node.handleAppendEntriesReply(1, AppendEntriesArgs{Term: 3}, AppendEntriesReply{Term: 5}, heartbeatSend{})
 	if node.role != Follower || node.currentTerm != 5 {
 		t.Fatalf("role=%v term=%d, want follower in term 5", node.role, node.currentTerm)
 	}
@@ -173,8 +173,8 @@ func TestStaleAppendReplyIgnored(t *testing.T) {
 	node.nextIndex[1], node.matchIndex[1] = 3, 1
 	staleArgs := AppendEntriesArgs{Term: 2, PrevLogIndex: 1, Entries: []LogEntry{{Term: 3}, {Term: 3}}}
 
-	node.handleAppendEntriesReply(1, staleArgs, AppendEntriesReply{Term: 2, Success: true})
-	node.handleAppendEntriesReply(1, staleArgs, AppendEntriesReply{Term: 2})
+	node.handleAppendEntriesReply(1, staleArgs, AppendEntriesReply{Term: 2, Success: true}, heartbeatSend{})
+	node.handleAppendEntriesReply(1, staleArgs, AppendEntriesReply{Term: 2}, heartbeatSend{})
 	if node.nextIndex[1] != 3 || node.matchIndex[1] != 1 || node.commitIndex != 0 {
 		t.Fatalf("nextIndex=%d matchIndex=%d commitIndex=%d, want 3, 1, 0: a reply from term 2 changed term-3 state", node.nextIndex[1], node.matchIndex[1], node.commitIndex)
 	}
