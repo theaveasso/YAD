@@ -45,14 +45,9 @@ func podUID(t *testing.T, podName string) string {
 	return strings.TrimSpace(kubectl(t, "get", "pod", podName, "-o", "jsonpath={.metadata.uid}"))
 }
 
-func currentLeader() string {
-	for index := range podCount {
-		podName := fmt.Sprintf("yad-%d", index)
-		if status, err := podStatus(podName); err == nil && status.Leader {
-			return podName
-		}
-	}
-	return ""
+func currentLeader(group int) string {
+	leader, _ := groupLeader(group)
+	return leader
 }
 
 func killPodWithChaosMesh(podName string) error {
@@ -76,8 +71,9 @@ spec:
 	return command.Run()
 }
 
-func killLeaders(ctx context.Context, t *testing.T) []string {
+func killLeaders(ctx context.Context, t *testing.T, groups []int) []string {
 	var killed []string
+	round := 0
 	nextKill := time.NewTimer(firstLeaderKill)
 	defer nextKill.Stop()
 	for {
@@ -87,13 +83,15 @@ func killLeaders(ctx context.Context, t *testing.T) []string {
 		case <-nextKill.C:
 			nextKill.Reset(leaderKillEvery)
 		}
-		leader := currentLeader()
+		group := groups[round%len(groups)]
+		round++
+		leader := currentLeader(group)
 		for attempt := 0; leader == "" && attempt < 5 && ctx.Err() == nil; attempt++ {
 			time.Sleep(time.Second)
-			leader = currentLeader()
+			leader = currentLeader(group)
 		}
 		if leader == "" {
-			t.Logf("%s: no leader to kill right now", time.Now().Format("15:04:05"))
+			t.Logf("%s: group %d has no leader to kill right now", time.Now().Format("15:04:05"), group)
 			continue
 		}
 		if err := killPodWithChaosMesh(leader); err != nil {
@@ -124,11 +122,10 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	}
 	t.Cleanup(func() { stopChaos() })
 	waitForRollout(t)
-	_, startTerm := waitForOneLeader(t, 1)
+	startTerms := leaderTerms(t)
 	waitForPrometheusToScrapeYAD(t)
 	uidsBefore := map[string]string{}
-	for index := range podCount {
-		podName := fmt.Sprintf("yad-%d", index)
+	for _, podName := range allPods(t) {
 		uidsBefore[podName] = podUID(t, podName)
 	}
 
@@ -149,7 +146,7 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 			linearizability.RunKVWorkload(ctx, clientNumber, store, workload, recorder)
 		}()
 	}
-	killedLeaders := killLeaders(ctx, t)
+	killedLeaders := killLeaders(ctx, t, append(dataGroups(t), controllerGroup))
 	clients.Wait()
 	chaosEnded := time.Now()
 
@@ -162,7 +159,13 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 		t.Fatalf("stopping chaos: %v", err)
 	}
 	waitForRollout(t)
-	_, endTerm := waitForOneLeader(t, 1)
+	endTerms := leaderTerms(t)
+	groupsWithNewTerm := 0
+	for group, term := range endTerms {
+		if term > startTerms[group] {
+			groupsWithNewTerm++
+		}
+	}
 	podsReplaced := 0
 	for podName, uid := range uidsBefore {
 		if podUID(t, podName) != uid {
@@ -179,8 +182,8 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	}
 	checkStarted := time.Now()
 	result := linearizability.Check(linearizability.KVModel, history, 2*time.Minute)
-	t.Logf("%d operations (%d writes with unknown outcome), %d leader kills %v, %d pods replaced, %d PodChaos objects, %d partitions injected, term %d -> %d; checker: %v in %v",
-		len(history), unknown, len(killedLeaders), killedLeaders, podsReplaced, podKills, partitions, startTerm, endTerm, result, time.Since(checkStarted).Round(time.Millisecond))
+	t.Logf("%d operations (%d writes with unknown outcome), %d leader kills %v, %d pods replaced, %d PodChaos objects, %d partitions injected, terms %v -> %v; checker: %v in %v",
+		len(history), unknown, len(killedLeaders), killedLeaders, podsReplaced, podKills, partitions, startTerms, endTerms, result, time.Since(checkStarted).Round(time.Millisecond))
 
 	if result != linearizability.Ok {
 		t.Errorf("history is %v; saved to %s", result, saveChaosHistory(t, history))
@@ -188,8 +191,8 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	if len(history) < minimumOperations {
 		t.Errorf("only %d operations finished, want at least %d", len(history), minimumOperations)
 	}
-	if len(killedLeaders) < 2 || endTerm <= startTerm || podsReplaced < 1 || partitions < minimumPartitions {
-		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, %d partitions injected, term %d -> %d", len(killedLeaders), podsReplaced, partitions, startTerm, endTerm)
+	if len(killedLeaders) < 2 || groupsWithNewTerm < 2 || podsReplaced < 1 || partitions < minimumPartitions {
+		t.Errorf("chaos did too little: %d leader kills, %d pods replaced, %d partitions injected, %d groups with a new term", len(killedLeaders), podsReplaced, partitions, groupsWithNewTerm)
 	}
 	checkDashboard(t, chaosStarted, chaosEnded)
 }

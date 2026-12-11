@@ -18,7 +18,7 @@ import (
 const (
 	prometheusAddress = "http://127.0.0.1:9090"
 	dashboardStep     = 5 * time.Second
-	newestTermLeaders = `count((yad_raft_is_leader == 1) and on (pod, instance) (yad_raft_term == scalar(max(yad_raft_term)))) or vector(0)`
+	newestTermLeaders = `count by (group) ((yad_raft_is_leader == 1) and on (pod, instance, group) (yad_raft_term == on (group) group_left max by (group) (yad_raft_term)))`
 )
 
 type samplesByTime map[int64]map[string]float64
@@ -56,7 +56,7 @@ func queryRange(t *testing.T, query string, start, end time.Time) samplesByTime 
 			if samples[timestamp] == nil {
 				samples[timestamp] = map[string]float64{}
 			}
-			samples[timestamp][strings.TrimSpace(series.Metric["pod"]+" "+series.Metric["instance"])] = value
+			samples[timestamp][strings.TrimSpace(series.Metric["group"]+" "+series.Metric["pod"]+" "+series.Metric["instance"])] = value
 		}
 	}
 	return samples
@@ -78,7 +78,7 @@ func waitForPrometheusToScrapeYAD(t *testing.T) {
 		now := time.Now()
 		if samples := queryRange(t, "yad_raft_term", now.Add(-dashboardStep), now); len(samples) > 0 {
 			for _, pods := range samples {
-				if len(pods) >= podCount {
+				if len(pods) >= len(allPods(t)) {
 					return
 				}
 			}
@@ -105,42 +105,51 @@ func checkDashboard(t *testing.T, start, end time.Time) {
 		t.Errorf("Prometheus has a request rate for only %d of %d steps", len(okRate), expectedRateSteps)
 	}
 
-	steps, stepsWithOneLeader, stepsWithSeveral, longestSeveral, currentSeveral := 0, 0, 0, 0, 0
+	raftGroups := []string{"controller"}
+	for _, group := range dataGroups(t) {
+		raftGroups = append(raftGroups, strconv.Itoa(group))
+	}
+	steps, stepsWithOneLeader, stepsWithSeveral, longestSeveral := 0, 0, 0, 0
+	currentSeveral := map[string]int{}
 	for _, timestamp := range sortedTimes(newestLeaders) {
-		count := newestLeaders[timestamp][""]
-		steps++
-		if count == 1 {
-			stepsWithOneLeader++
-		}
-		if count > 1 {
-			t.Errorf("%s: %v leaders in the newest term", time.Unix(timestamp, 0).Format("15:04:05"), count)
-		}
-		leadersThisStep := 0
-		termOwners := map[float64]string{}
+		leadersPerGroup := map[string]int{}
+		termOwners := map[string]string{}
 		for process, isLeader := range leaders[timestamp] {
 			if isLeader != 1 {
 				continue
 			}
-			leadersThisStep++
+			group, _, _ := strings.Cut(process, " ")
+			leadersPerGroup[group]++
 			term, known := terms[timestamp][process]
-			if owner, taken := termOwners[term]; known && taken {
-				t.Errorf("%s: %s and %s both lead term %v", time.Unix(timestamp, 0).Format("15:04:05"), owner, process, term)
+			ownerKey := fmt.Sprintf("%s/%v", group, term)
+			if owner, taken := termOwners[ownerKey]; known && taken {
+				t.Errorf("%s: %s and %s both lead term %v of group %s", time.Unix(timestamp, 0).Format("15:04:05"), owner, process, term, group)
 			}
-			termOwners[term] = process
+			termOwners[ownerKey] = process
 		}
-		if leadersThisStep > 1 {
-			stepsWithSeveral++
-			currentSeveral++
-			longestSeveral = max(longestSeveral, currentSeveral)
-		} else {
-			currentSeveral = 0
+		for _, group := range raftGroups {
+			count := newestLeaders[timestamp][group]
+			steps++
+			if count == 1 {
+				stepsWithOneLeader++
+			}
+			if count > 1 {
+				t.Errorf("%s: group %s has %v leaders in its newest term", time.Unix(timestamp, 0).Format("15:04:05"), group, count)
+			}
+			if leadersPerGroup[group] > 1 {
+				stepsWithSeveral++
+				currentSeveral[group]++
+				longestSeveral = max(longestSeveral, currentSeveral[group])
+			} else {
+				currentSeveral[group] = 0
+			}
 		}
 	}
 	if stepsWithOneLeader*10 < steps*6 {
 		t.Errorf("exactly one leader in the newest term at only %d of %d steps", stepsWithOneLeader, steps)
 	}
 	if longestSeveral > 1 {
-		t.Errorf("the dashboard showed more than one leader for %d steps in a row", longestSeveral)
+		t.Errorf("the dashboard showed more than one leader of a group for %d steps in a row", longestSeveral)
 	}
 
 	highestTerm := map[string]float64{}
@@ -161,8 +170,8 @@ func checkDashboard(t *testing.T, start, end time.Time) {
 			t.Errorf("%s: no successful requests in the last 30 s", time.Unix(timestamp, 0).Format("15:04:05"))
 		}
 	}
-	t.Logf("dashboard over %d steps of %v: exactly one leader in the newest term %d (%s), several processes flagged leader (different terms) %d, lowest ok-request rate %.1f/s",
-		steps, dashboardStep, stepsWithOneLeader, percent(stepsWithOneLeader, steps), stepsWithSeveral, lowestRate)
+	t.Logf("dashboard over %d group-steps of %v (groups %v): exactly one leader in the group's newest term %d (%s), several processes of one group flagged leader (different terms) %d, lowest ok-request rate %.1f/s",
+		steps, dashboardStep, raftGroups, stepsWithOneLeader, percent(stepsWithOneLeader, steps), stepsWithSeveral, lowestRate)
 }
 
 func percent(part, whole int) string {

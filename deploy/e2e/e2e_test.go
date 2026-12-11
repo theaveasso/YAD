@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +17,10 @@ import (
 )
 
 const (
-	kubeContext   = "kind-yad"
-	clientAddress = "127.0.0.1:8080"
-	podCount      = 3
+	kubeContext      = "kind-yad"
+	clientAddress    = "127.0.0.1:8080"
+	replicasPerGroup = 3
+	controllerGroup  = 0
 )
 
 func kubectl(t *testing.T, arguments ...string) string {
@@ -41,14 +44,61 @@ func podStatus(podName string) (kvraft.Status, error) {
 	return status, err
 }
 
-func waitForOneLeader(t *testing.T, minimumTerm int) (leaderPod string, term int) {
+func dataGroups(t *testing.T) []int {
+	t.Helper()
+	output := kubectl(t, "get", "statefulsets", "-l", "yad/role=data", "-o", "jsonpath={.items[*].metadata.labels['yad/group']}")
+	var groups []int
+	for _, field := range strings.Fields(output) {
+		group, err := strconv.Atoi(field)
+		if err != nil {
+			t.Fatalf("statefulset label yad/group=%q", field)
+		}
+		groups = append(groups, group)
+	}
+	slices.Sort(groups)
+	if len(groups) == 0 {
+		t.Fatal("no YAD data groups in the cluster")
+	}
+	return groups
+}
+
+func groupPods(group int) []string {
+	var pods []string
+	for index := range replicasPerGroup {
+		if group == controllerGroup {
+			pods = append(pods, fmt.Sprintf("yad-ctrl-%d", index))
+		} else {
+			pods = append(pods, fmt.Sprintf("yad-g%d-%d", group, index))
+		}
+	}
+	return pods
+}
+
+func allPods(t *testing.T) []string {
+	t.Helper()
+	pods := groupPods(controllerGroup)
+	for _, group := range dataGroups(t) {
+		pods = append(pods, groupPods(group)...)
+	}
+	return pods
+}
+
+func groupLeader(group int) (string, kvraft.Status) {
+	for _, podName := range groupPods(group) {
+		if status, err := podStatus(podName); err == nil && status.Leader {
+			return podName, status
+		}
+	}
+	return "", kvraft.Status{}
+}
+
+func waitForGroupLeader(t *testing.T, group, minimumTerm int) (leaderPod string, term int) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		var leaders []string
 		leaderTerm := 0
-		for index := range podCount {
-			podName := fmt.Sprintf("yad-%d", index)
+		for _, podName := range groupPods(group) {
 			status, err := podStatus(podName)
 			if err == nil && status.Leader {
 				leaders = append(leaders, podName)
@@ -60,13 +110,24 @@ func waitForOneLeader(t *testing.T, minimumTerm int) (leaderPod string, term int
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	t.Fatalf("no single leader with term >= %d within 60s", minimumTerm)
+	t.Fatalf("group %d: no single leader with term >= %d within 60s", group, minimumTerm)
 	return "", 0
+}
+
+func leaderTerms(t *testing.T) map[int]int {
+	t.Helper()
+	terms := map[int]int{}
+	for _, group := range append([]int{controllerGroup}, dataGroups(t)...) {
+		_, terms[group] = waitForGroupLeader(t, group, 1)
+	}
+	return terms
 }
 
 func waitForRollout(t *testing.T) {
 	t.Helper()
-	kubectl(t, "rollout", "status", "statefulset/yad", "--timeout=180s")
+	for _, name := range strings.Fields(kubectl(t, "get", "statefulsets", "-l", "app.kubernetes.io/name=yad", "-o", "name")) {
+		kubectl(t, "rollout", "status", name, "--timeout=180s")
+	}
 }
 
 func writeKeys(t *testing.T, store *kvraft.RemoteStore, prefix string, count int, acknowledged map[string]string) {
@@ -93,7 +154,7 @@ func expectAll(t *testing.T, store *kvraft.RemoteStore, acknowledged map[string]
 func TestE2ELeaderPodDeleted(t *testing.T) {
 	store := kvraft.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
-	oldLeader, oldTerm := waitForOneLeader(t, 1)
+	oldLeader, oldTerm := waitForGroupLeader(t, 1, 1)
 
 	writeKeys(t, store, "before", 100, acknowledged)
 	if len(acknowledged) != 100 {
@@ -104,7 +165,7 @@ func TestE2ELeaderPodDeleted(t *testing.T) {
 	writeKeys(t, store, "during", 100, acknowledged)
 	waitForRollout(t)
 
-	newLeader, newTerm := waitForOneLeader(t, oldTerm+1)
+	newLeader, newTerm := waitForGroupLeader(t, 1, oldTerm+1)
 	t.Logf("leader %s (term %d) deleted; now %s leads in term %d; %d writes acknowledged", oldLeader, oldTerm, newLeader, newTerm, len(acknowledged))
 	expectAll(t, store, acknowledged)
 }
@@ -112,12 +173,12 @@ func TestE2ELeaderPodDeleted(t *testing.T) {
 func TestE2ERestartAll(t *testing.T) {
 	store := kvraft.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
-	waitForOneLeader(t, 1)
+	leaderTerms(t)
 	writeKeys(t, store, "restart", 50, acknowledged)
 
-	kubectl(t, "rollout", "restart", "statefulset/yad")
+	kubectl(t, "rollout", "restart", "statefulset", "-l", "app.kubernetes.io/name=yad")
 	waitForRollout(t)
-	waitForOneLeader(t, 1)
+	leaderTerms(t)
 
 	expectAll(t, store, acknowledged)
 	if len(acknowledged) != 50 {

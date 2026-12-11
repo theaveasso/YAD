@@ -56,10 +56,11 @@ func podMetric(podName, metricName string) (float64, bool) {
 		return 0, false
 	}
 	for _, line := range strings.Split(string(output), "\n") {
-		if value, found := strings.CutPrefix(line, metricName+" "); found {
-			parsed, err := strconv.ParseFloat(value, 64)
-			return parsed, err == nil
+		if !strings.HasPrefix(line, metricName+" ") && !strings.HasPrefix(line, metricName+"{") {
+			continue
 		}
+		parsed, err := strconv.ParseFloat(line[strings.LastIndex(line, " ")+1:], 64)
+		return parsed, err == nil
 	}
 	return 0, false
 }
@@ -94,13 +95,13 @@ func waitForSnapshotObject(t *testing.T, client *objectstore.Client) []string {
 	t.Helper()
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		keys, err := client.List(context.Background(), "snapshots/")
+		keys, err := client.List(context.Background(), "groups/1/snapshots/")
 		if err == nil && len(keys) > 0 {
 			return keys
 		}
 		time.Sleep(time.Second)
 	}
-	t.Fatal("no snapshot object in S3 within 90s")
+	t.Fatal("no group 1 snapshot object in S3 within 90s")
 	return nil
 }
 
@@ -156,19 +157,19 @@ func TestE2EWipedNodeRestoresFromS3(t *testing.T) {
 	bucket := snapshotBucketClient(t)
 	store := kvraft.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
-	leader, _ := waitForOneLeader(t, 1)
-	wiped := fmt.Sprintf("yad-%d", (int(leader[len(leader)-1]-'0')+1)%podCount)
+	leader, _ := waitForGroupLeader(t, 1, 1)
+	wiped := fmt.Sprintf("yad-g1-%d", (int(leader[len(leader)-1]-'0')+1)%replicasPerGroup)
 
 	padding := strings.Repeat("x", 1024)
-	for index := range 400 {
+	for index := range 800 {
 		key := fmt.Sprintf("restore-%d", index)
 		value := fmt.Sprintf("%d-%d-%s", index, time.Now().UnixNano(), padding)
 		if err := store.Put([]byte(key), []byte(value)); err == nil {
 			acknowledged[key] = value
 		}
 	}
-	if len(acknowledged) != 400 {
-		t.Fatalf("only %d of 400 writes acknowledged", len(acknowledged))
+	if len(acknowledged) != 800 {
+		t.Fatalf("only %d of 800 writes acknowledged", len(acknowledged))
 	}
 	keys := waitForSnapshotObject(t, bucket)
 	t.Logf("%d snapshot objects in S3, e.g. %s", len(keys), keys[len(keys)-1])
@@ -177,7 +178,7 @@ func TestE2EWipedNodeRestoresFromS3(t *testing.T) {
 	wipePodAndDisk(t, wiped)
 	restoredIndex := waitForPodMetric(t, wiped, "yad_snapshot_restored_index", 2*time.Minute, func(value float64) bool { return value > 0 })
 
-	leader, _ = waitForOneLeader(t, 1)
+	leader, _ = waitForGroupLeader(t, 1, 1)
 	leaderCommit, _ := podMetric(leader, "yad_raft_commit_index")
 	waitForPodMetric(t, wiped, "yad_raft_last_applied", time.Minute, func(value float64) bool { return value >= leaderCommit })
 	t.Logf("%s wiped; restored from S3 at index %.0f; caught up to the leader's commit index %.0f in %v", wiped, restoredIndex, leaderCommit, time.Since(started).Round(time.Second))
