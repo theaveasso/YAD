@@ -159,6 +159,12 @@ func (node *Node) State() (term int, isLeader bool) {
 	return node.currentTerm, node.role == Leader
 }
 
+func (node *Node) Progress() (commitIndex, lastApplied int) {
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	return node.commitIndex, node.lastApplied
+}
+
 func (node *Node) LeaderID() int {
 	node.mu.Lock()
 	defer node.mu.Unlock()
