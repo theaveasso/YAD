@@ -4,10 +4,13 @@ else
 BASH ?= bash
 endif
 
-.PHONY: up down
+.PHONY: up down grafana-password
 
 up:
 	$(BASH) scripts/up.sh
 
 down:
 	$(BASH) scripts/down.sh
+
+grafana-password:
+	@$(BASH) scripts/grafana-password.sh
