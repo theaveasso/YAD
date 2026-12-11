@@ -115,13 +115,13 @@ func (server *Server) applyCommit(command Command) applyResult {
 	if result.err != nil {
 		return result
 	}
-	if outcome.Reason == "" {
+	if outcome.Reason == "" && len(command.Writes) > 0 {
 		outcome.CommitTs, result.err = server.writeVersions(shard, command.Writes)
 		if result.err != nil {
 			return result
 		}
-		outcome.Committed = true
 	}
+	outcome.Committed = outcome.Reason == ""
 	state.remember(shard, command)
 	if command.ClientID != 0 {
 		if txnState.Outcomes == nil {

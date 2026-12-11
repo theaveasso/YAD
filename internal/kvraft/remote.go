@@ -41,20 +41,24 @@ func NewRemoteStore(addresses []string) *RemoteStore {
 	}
 }
 
+func keyPath(key []byte) string {
+	return "/kv/" + url.PathEscape(string(key))
+}
+
 func (store *RemoteStore) Get(key []byte) ([]byte, error) {
-	return store.do(http.MethodGet, key, nil)
+	return store.do(http.MethodGet, keyPath(key), nil)
 }
 
 func (store *RemoteStore) Put(key, value []byte) error {
 	if len(key) == 0 {
 		return kv.ErrEmptyKey
 	}
-	_, err := store.do(http.MethodPut, key, value)
+	_, err := store.do(http.MethodPut, keyPath(key), value)
 	return err
 }
 
 func (store *RemoteStore) Delete(key []byte) error {
-	_, err := store.do(http.MethodDelete, key, nil)
+	_, err := store.do(http.MethodDelete, keyPath(key), nil)
 	return err
 }
 
@@ -88,13 +92,13 @@ func (store *RemoteStore) nextAfter(address string) string {
 	return store.addresses[0]
 }
 
-func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
+func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 	sequence := store.sequence.Add(1)
 	deadline := time.Now().Add(store.retryFor)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		address := store.target()
-		request, err := http.NewRequest(method, "http://"+address+"/kv/"+url.PathEscape(string(key)), bytes.NewReader(body))
+		request, err := http.NewRequest(method, "http://"+address+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -118,7 +122,12 @@ func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
 		case http.StatusNotFound:
 			return nil, kv.ErrNotFound
 		case http.StatusBadRequest:
+			if strings.Contains(string(responseBody), ErrCrossShard.Error()) {
+				return nil, ErrCrossShard
+			}
 			return nil, kv.ErrEmptyKey
+		case http.StatusGone:
+			return nil, ErrSnapshotTooOld
 		case http.StatusMisdirectedRequest:
 			lastErr = ErrNotLeader
 			if leader := response.Header.Get(LeaderHeader); leader != "" && leader != address {

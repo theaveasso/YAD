@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	LeaderHeader    = "X-Leader-HTTP"
-	ForwardedHeader = "X-YAD-Forwarded"
-	ConfigHeader    = "X-YAD-Config"
+	LeaderHeader     = "X-Leader-HTTP"
+	ForwardedHeader  = "X-YAD-Forwarded"
+	ConfigHeader     = "X-YAD-Config"
+	TxnOutcomeHeader = "X-YAD-Txn-Outcome"
 )
 
 const statusClientClosedRequest = 499
@@ -29,6 +30,7 @@ type answer struct {
 	configNum   string
 	outcome     string
 	unreachable bool
+	txnOutcome  string
 }
 
 type forwarder func(ctx context.Context, address string) answer
@@ -64,6 +66,7 @@ func forwarderFor(request *http.Request, body []byte) forwarder {
 			leaderHint: response.Header.Get(LeaderHeader),
 			configNum:  response.Header.Get(ConfigHeader),
 			outcome:    outcomeForStatus(response.StatusCode),
+			txnOutcome: response.Header.Get(TxnOutcomeHeader),
 		}
 	}
 }
@@ -74,6 +77,9 @@ func writeAnswer(response http.ResponseWriter, result answer) {
 	}
 	if result.configNum != "" {
 		response.Header().Set(ConfigHeader, result.configNum)
+	}
+	if result.txnOutcome != "" {
+		response.Header().Set(TxnOutcomeHeader, result.txnOutcome)
 	}
 	if result.text != "" {
 		http.Error(response, result.text, result.status)
@@ -91,6 +97,8 @@ func outcomeForStatus(status int) string {
 		return "not_found"
 	case http.StatusBadRequest:
 		return "bad_request"
+	case http.StatusGone:
+		return "snapshot_too_old"
 	case http.StatusMisdirectedRequest:
 		return "not_leader"
 	case http.StatusConflict:
@@ -113,7 +121,9 @@ func (server *Server) configNumber() int {
 func (server *Server) executeLocally(ctx context.Context, command Command, selfID int, peerHTTP map[int]string) answer {
 	value, err := server.Execute(ctx, command)
 	switch {
-	case err == nil && command.Operation == OperationGet:
+	case err == nil && command.Operation == OperationCommit:
+		return answer{status: http.StatusOK, body: value, outcome: "ok", txnOutcome: txnOutcomeOf(value)}
+	case err == nil && command.Operation != OperationPut && command.Operation != OperationDelete:
 		return answer{status: http.StatusOK, body: value, outcome: "ok"}
 	case err == nil:
 		return answer{status: http.StatusNoContent, outcome: "ok"}
@@ -125,7 +135,7 @@ func (server *Server) executeLocally(ctx context.Context, command Command, selfI
 		return result
 	case errors.Is(err, ErrWrongGroup):
 		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.configNumber()), outcome: "wrong_group"}
-	case errors.Is(err, ErrTimeout):
+	case errors.Is(err, ErrTimeout), errors.Is(err, ErrSnapshotAhead):
 		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "timeout"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return cancelledAnswer(err)

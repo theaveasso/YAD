@@ -58,8 +58,9 @@ func newTestClusterFull(t *testing.T, size int, options ServerOptions, unreliabl
 	t.Cleanup(func() {
 		cluster.mu.Lock()
 		defer cluster.mu.Unlock()
-		for _, node := range cluster.nodes {
+		for id, node := range cluster.nodes {
 			node.Stop()
+			cluster.servers[id].Close()
 		}
 	})
 	return cluster
@@ -88,6 +89,7 @@ func (cluster *testCluster) crash(id int) {
 	cluster.network.Disconnect(id)
 	cluster.mu.Lock()
 	cluster.nodes[id].Stop()
+	cluster.servers[id].Close()
 	cluster.mu.Unlock()
 	cluster.persisters[id] = cluster.persisters[id].Copy()
 }

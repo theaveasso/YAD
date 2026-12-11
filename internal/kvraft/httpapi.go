@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -27,18 +28,32 @@ const (
 	SequenceHeader = "X-Sequence"
 )
 
-func commandFromRequest(request *http.Request, operation string, value []byte) Command {
+func commandFromRequest(request *http.Request, operation string, body []byte) (Command, error) {
 	clientID, _ := strconv.ParseUint(request.Header.Get(ClientIDHeader), 10, 64)
 	sequence, _ := strconv.ParseUint(request.Header.Get(SequenceHeader), 10, 64)
-	return Command{Operation: operation, Key: []byte(request.PathValue("key")), Value: value, ClientID: clientID, Sequence: sequence}
+	command := Command{Operation: operation, Key: []byte(request.PathValue("key")), ClientID: clientID, Sequence: sequence}
+	query := request.URL.Query()
+	switch {
+	case operation == OperationPut:
+		command.Value = body
+	case operation == OperationGet && query.Has("snapshot"):
+		return snapshotGetCommand(command, query)
+	case operation == OperationBegin:
+		command.Key = []byte(query.Get("key"))
+	case operation == OperationCommit:
+		return commitCommand(command, body)
+	}
+	return command, nil
 }
 
 func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
+	case errors.Is(err, ErrSnapshotTooOld):
+		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
 	default:
 		return answer{status: http.StatusInternalServerError, text: err.Error(), outcome: "error"}
 	}
@@ -46,7 +61,7 @@ func errorAnswer(err error) answer {
 
 var latencyBoundsSeconds = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1}
 
-var operationNames = []string{OperationGet, OperationPut, OperationDelete}
+var operationNames = []string{OperationGet, OperationPut, OperationDelete, OperationBegin, OperationCommit}
 
 // NewHTTPHandler serves /kv/<key> (routed to the group that owns the key), /status, /metrics and the shard transfer endpoints.
 func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handler {
@@ -64,32 +79,60 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		requestCounts.Add(groupLabel + `,operation="` + operation + `",outcome="` + outcome + `"`)
 	}
 
-	serve := func(response http.ResponseWriter, request *http.Request, operation string, value []byte) {
+	var txnCommits atomic.Int64
+	txnAborts := metrics.NewCounterVec()
+	recordTxn := func(outcome string) {
+		switch outcome {
+		case "":
+		case txnCommitted:
+			txnCommits.Add(1)
+		default:
+			txnAborts.Add(groupLabel + `,reason="` + outcome + `"`)
+		}
+	}
+
+	serve := func(response http.ResponseWriter, request *http.Request, operation string, body []byte) {
 		started := time.Now()
-		command := commandFromRequest(request, operation, value)
-		if request.Header.Get(ForwardedHeader) != "" {
+		forwarded := request.Header.Get(ForwardedHeader) != ""
+		command, err := commandFromRequest(request, operation, body)
+		if err != nil {
+			http.Error(response, err.Error(), http.StatusBadRequest)
+			if !forwarded {
+				record(operation, started, "bad_request")
+			}
+			return
+		}
+		if forwarded {
 			writeAnswer(response, server.executeLocally(request.Context(), command, id, peerHTTP))
 			return
 		}
-		result := routes.route(request.Context(), forwarderFor(request, value), command)
+		result := routes.route(request.Context(), forwarderFor(request, body), command)
 		writeAnswer(response, result)
 		record(operation, started, result.outcome)
+		recordTxn(result.txnOutcome)
 	}
 
 	mux.HandleFunc("GET /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationGet, nil)
 	})
-	mux.HandleFunc("PUT /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
-		value, err := io.ReadAll(request.Body)
-		if err != nil {
-			http.Error(response, err.Error(), http.StatusBadRequest)
-			if request.Header.Get(ForwardedHeader) == "" {
-				record(OperationPut, time.Now(), "bad_request")
+	serveWithBody := func(operation string) http.HandlerFunc {
+		return func(response http.ResponseWriter, request *http.Request) {
+			body, err := io.ReadAll(request.Body)
+			if err != nil {
+				http.Error(response, err.Error(), http.StatusBadRequest)
+				if request.Header.Get(ForwardedHeader) == "" {
+					record(operation, time.Now(), "bad_request")
+				}
+				return
 			}
-			return
+			serve(response, request, operation, body)
 		}
-		serve(response, request, OperationPut, value)
+	}
+	mux.HandleFunc("PUT /kv/{key}", serveWithBody(OperationPut))
+	mux.HandleFunc("POST /txn/begin", func(response http.ResponseWriter, request *http.Request) {
+		serve(response, request, OperationBegin, nil)
 	})
+	mux.HandleFunc("POST /txn/commit", serveWithBody(OperationCommit))
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationDelete, nil)
 	})
@@ -116,6 +159,11 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		metrics.WriteRaftGauges(response, groupLabel, term, isLeader, commitIndex, lastApplied)
 		server.writeShardMetrics(response, groupLabel)
 		requestCounts.WritePrometheus(response, "yad_requests_total", "Client requests by operation and outcome, counted on the node the client called.")
+		metrics.WriteCounterHeader(response, "yad_txn_commits_total", "Transactions committed, counted on the node the client called.")
+		metrics.WriteSample(response, "yad_txn_commits_total", groupLabel, float64(txnCommits.Load()))
+		txnAborts.WritePrometheus(response, "yad_txn_aborts_total", "Transactions aborted by reason, counted on the node the client called.")
+		metrics.WriteCounterHeader(response, "yad_mvcc_versions_vacuumed_total", "Old versions this node deleted below the watermark.")
+		metrics.WriteSample(response, "yad_mvcc_versions_vacuumed_total", groupLabel, float64(server.versionsVacuumed.Load()))
 		metrics.WriteHistogramHeader(response, "yad_request_duration_seconds", "Client request latency by operation.")
 		for _, operation := range operationNames {
 			latencies[operation].WritePrometheus(response, "yad_request_duration_seconds", groupLabel+`,operation="`+operation+`"`)

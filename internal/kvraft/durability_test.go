@@ -20,6 +20,7 @@ func applyAt(t *testing.T, server *Server, index int, command Command) {
 func TestKVDuplicateRetryAppliedOnce(t *testing.T) {
 	store := memstore.New()
 	server := NewServer(nil, store, make(chan raft.ApplyMsg), raft.NewMemoryPersister(), ServerOptions{})
+	t.Cleanup(server.Close)
 
 	applyAt(t, server, 1, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("1"), ClientID: 7, Sequence: 1})
 	applyAt(t, server, 2, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("2"), ClientID: 9, Sequence: 1})
@@ -38,6 +39,7 @@ func TestKVDuplicateRetryAppliedOnce(t *testing.T) {
 func TestKVNoClientIDIsNeverDeduplicated(t *testing.T) {
 	store := memstore.New()
 	server := NewServer(nil, store, make(chan raft.ApplyMsg), raft.NewMemoryPersister(), ServerOptions{})
+	t.Cleanup(server.Close)
 	applyAt(t, server, 1, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("1")})
 	applyAt(t, server, 2, Command{Operation: OperationPut, Key: []byte("x"), Value: []byte("2")})
 	if value, _ := storedValue(store, "x"); string(value) != "2" {

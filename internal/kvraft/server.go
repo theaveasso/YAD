@@ -42,6 +42,10 @@ type ServerOptions struct {
 	ShardTransport ShardTransport
 	// InternalToken must accompany shard transfers between groups; empty refuses them all.
 	InternalToken string
+	// VersionRetention is how long a snapshot stays readable before its old versions may be vacuumed (default 30 s).
+	VersionRetention time.Duration
+	// VacuumEvery is how often the leader proposes a new watermark (default 5 s).
+	VacuumEvery time.Duration
 
 	unsafeLocalReads       bool
 	dropMovedDuplicates    bool
@@ -67,6 +71,7 @@ type Server struct {
 	waiters map[int]chan applyResult
 
 	stopMigration chan struct{}
+	stopGC        chan struct{}
 	closeOnce     sync.Once
 }
 
@@ -82,6 +87,14 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if server.options.Group == 0 {
 		server.options.Group = 1
 	}
+	if server.options.VersionRetention <= 0 {
+		server.options.VersionRetention = defaultVersionRetention
+	}
+	if server.options.VacuumEvery <= 0 {
+		server.options.VacuumEvery = defaultVacuumEvery
+	}
+	server.stopGC = make(chan struct{})
+	go server.runVersionGC(server.stopGC)
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
@@ -98,9 +111,10 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	return server
 }
 
-// Close stops the shard migration loop; the Raft node is stopped by its owner.
+// Close stops the shard migration and version GC loops; the Raft node is stopped by its owner.
 func (server *Server) Close() {
 	server.closeOnce.Do(func() {
+		close(server.stopGC)
 		if server.stopMigration != nil {
 			close(server.stopMigration)
 		}
