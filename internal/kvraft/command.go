@@ -24,6 +24,7 @@ const (
 	OperationCommit           = "commit"
 	OperationAdvanceWatermark = "advance-watermark"
 	OperationTxnScan          = "txn-scan"
+	OperationRaiseProtocol    = "raise-protocol"
 
 	OperationChanges         = "changes"
 	OperationChangesSnapshot = "changes-snapshot"
@@ -62,7 +63,8 @@ type Command struct {
 	Release    bool
 	FeedFloors [shardctrl.NumShards]uint64
 
-	Read string
+	Read     string
+	Protocol int
 }
 
 func encodeCommand(command Command) ([]byte, error) {

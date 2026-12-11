@@ -84,3 +84,35 @@ func TestReadOfAnAbortedWriteIsAnError(t *testing.T) {
 		t.Fatal("a read of an aborted transaction's write was accepted")
 	}
 }
+
+func TestAbsentReadsResolveToTheTombstoneAtTheSnapshot(t *testing.T) {
+	history := []Txn{
+		{ID: "put", Committed: true, CommitTs: 1, Writes: []string{"x"}},
+		{ID: "del", Committed: true, CommitTs: 2, Writes: []string{"x"}, Deletes: []string{"x"}},
+		{ID: "after", Committed: true, Snapshot: 2, Reads: []Read{{Key: "x", Saw: ""}}},
+		{ID: "scanner", Committed: true, Snapshot: 2, Scans: []Scan{{Start: "a", End: "z", Saw: map[string]string{}}}},
+	}
+	if cycle, err := Check(history); err != nil || cycle != nil {
+		t.Fatalf("%s, %v; want no cycle", describe(cycle), err)
+	}
+	history[2].Snapshot = 1
+	if _, err := Check(history); err == nil {
+		t.Fatal("a read at snapshot 1 found x absent although put's value was visible: want an error")
+	}
+	history[2].Snapshot = 2
+	history[2].Reads[0].Saw = "del"
+	if _, err := Check(history); err == nil {
+		t.Fatal("a read saw a value written by a delete: want an error")
+	}
+}
+
+func TestPhantomThroughADeleteIsACycle(t *testing.T) {
+	history := []Txn{
+		{ID: "setup", Committed: true, CommitTs: 1, Writes: []string{"slot/a", "slot/b"}},
+		{ID: "alice", Committed: true, CommitTs: 2, Snapshot: 1, Scans: []Scan{{Start: "slot/", End: "slot0", Saw: map[string]string{"slot/a": "setup", "slot/b": "setup"}}}, Writes: []string{"slot/a"}, Deletes: []string{"slot/a"}},
+		{ID: "bob", Committed: true, CommitTs: 3, Snapshot: 1, Scans: []Scan{{Start: "slot/", End: "slot0", Saw: map[string]string{"slot/a": "setup", "slot/b": "setup"}}}, Writes: []string{"slot/b"}, Deletes: []string{"slot/b"}},
+	}
+	if cycle, err := Check(history); err != nil || len(cycle) != 2 {
+		t.Fatalf("%s, %v; want alice and bob each before the other", describe(cycle), err)
+	}
+}

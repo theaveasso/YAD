@@ -3,6 +3,7 @@ package kvraft
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/url"
@@ -125,7 +126,9 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 		keys = keys[:limit]
 		covered.End = append([]byte(keys[limit-1]), 0x00)
 	}
-	txn.ranges = append(txn.ranges, covered)
+	if !txn.store.dropCutRanges || bytes.Equal(covered.End, keyRange.End) {
+		txn.ranges = append(txn.ranges, covered)
+	}
 	pairs := make([]kv.KV, 0, len(keys))
 	for _, key := range keys {
 		pairs = append(pairs, kv.KV{Key: []byte(key), Value: []byte(visible[key])})
@@ -219,7 +222,14 @@ func (txn *RemoteTxn) Commit() (CommitOutcome, error) {
 	if err != nil {
 		return CommitOutcome{}, err
 	}
-	body, err := txn.store.do(http.MethodPost, "/txn/commit", encoded)
+	path := "/txn/commit"
+	if len(request.Ranges) > 0 {
+		path = "/txn/commit-ranged"
+	}
+	body, err := txn.store.do(http.MethodPost, path, encoded)
+	if errors.Is(err, kv.ErrNotFound) {
+		return CommitOutcome{}, ErrRangesNotSupported
+	}
 	if err != nil {
 		return CommitOutcome{}, err
 	}

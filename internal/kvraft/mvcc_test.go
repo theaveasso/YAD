@@ -6,12 +6,14 @@ import (
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 func newStandaloneBareServer() *Server {
 	server := newBareServer(1)
 	server.state = newStandaloneState()
+	server.state.Protocol = raft.ProtocolLevel
 	return server
 }
 

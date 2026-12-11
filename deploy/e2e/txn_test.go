@@ -4,11 +4,14 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 	"github.com/theaveasso/YAD/internal/txnworkload"
 )
@@ -72,7 +75,30 @@ func TestE2EWriteSkewDependsOnIsolation(t *testing.T) {
 	}
 }
 
+func waitForRangedCommits(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for inARow := 0; inARow < 20; {
+		if time.Now().After(deadline) {
+			t.Fatal("pods behind 127.0.0.1:8080 still report a protocol below the one ranged commits need")
+		}
+		var status kvraft.Status
+		response, err := http.Get("http://" + clientAddress + "/status")
+		if err == nil {
+			err = json.NewDecoder(response.Body).Decode(&status)
+			response.Body.Close()
+		}
+		if err != nil || status.Protocol < raft.ProtocolLevel {
+			inARow = 0
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
+		inARow++
+	}
+}
+
 func TestE2EPhantomDependsOnIsolation(t *testing.T) {
+	waitForRangedCommits(t)
 	store := kvraft.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	tag := "rooms-" + strconv.FormatInt(time.Now().UnixNano(), 36)

@@ -58,6 +58,7 @@ type ServerOptions struct {
 	skipWriteConflictCheck bool
 	skipRangeValidation    bool
 	maxScanPage            int
+	holdProtocol           bool
 	dropMovedFeed          bool
 
 	followerReadsSkipReadIndex bool
@@ -131,6 +132,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	server.stopGC = make(chan struct{})
 	go server.runVersionGC(server.stopGC)
 	go server.runFeedTrim(server.stopGC)
+	go server.runProtocolGate(server.stopGC)
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
@@ -186,6 +188,9 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 		}
 		if server.options.MinIsolation == IsolationSerializable && command.Isolation != IsolationSerializable {
 			return nil, ErrIsolationTooWeak
+		}
+		if len(command.ReadRanges) > 0 && server.currentProtocol() < raft.ProtocolLevel {
+			return nil, ErrRangesNotEnabled
 		}
 	}
 	if !validReadMode(command.Read) {

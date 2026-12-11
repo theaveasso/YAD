@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
@@ -38,6 +39,7 @@ type groupState struct {
 	Status       [shardctrl.NumShards]shardStatus
 	LastSequence [shardctrl.NumShards]map[uint64]uint64
 	Txn          [shardctrl.NumShards]shardTxnState
+	Protocol     int
 }
 
 func newGroupState() groupState {
@@ -212,6 +214,8 @@ func (server *Server) applyCommand(command Command) applyResult {
 		server.applyTrimFeed(command)
 	case OperationHoldSnapshot:
 		return server.applyHold(command)
+	case OperationRaiseProtocol:
+		server.state.Protocol = max(server.state.Protocol, min(command.Protocol, raft.ProtocolLevel))
 	}
 	return applyResult{requestID: command.RequestID}
 }

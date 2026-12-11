@@ -40,6 +40,7 @@ type Node struct {
 	lastReply   map[int]time.Time
 
 	ackedSendTime    map[int]time.Time
+	peerProtocol     map[int]int
 	ackedRound       map[int]uint64
 	readRound        uint64
 	readRoundStarted time.Time
@@ -82,6 +83,7 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		lastReply:  map[int]time.Time{},
 
 		ackedSendTime: map[int]time.Time{},
+		peerProtocol:  map[int]int{},
 		ackedRound:    map[int]uint64{},
 		stopCh:        make(chan struct{}),
 	}
@@ -357,6 +359,12 @@ func (node *Node) grantPreVote(args RequestVoteArgs) bool {
 }
 
 func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
+	reply := node.handleAppendEntries(args)
+	reply.Protocol = ProtocolLevel
+	return reply
+}
+
+func (node *Node) handleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
 
@@ -502,6 +510,7 @@ func (node *Node) becomeLeader() {
 	node.lastHeartbeatSent = time.Time{}
 	node.ackedSendTime = map[int]time.Time{}
 	node.ackedRound = map[int]uint64{}
+	node.peerProtocol = map[int]int{}
 }
 
 func (node *Node) sendHeartbeats() {
@@ -661,6 +670,7 @@ func (node *Node) handleAppendEntriesReply(peerID int, args AppendEntriesArgs, r
 	}
 	node.lastReply[peerID] = node.now()
 	node.noteAck(peerID, sent)
+	node.peerProtocol[peerID] = reply.Protocol
 
 	if reply.Success {
 		matched := args.PrevLogIndex + len(args.Entries)

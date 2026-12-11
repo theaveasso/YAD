@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
@@ -24,6 +25,7 @@ const (
 
 	AbortReadRangeConflict = "read_range_conflict"
 	AbortValidationTooLong = "validation_too_long"
+	AbortRangesNotEnabled  = "ranges_not_enabled"
 )
 
 const (
@@ -33,13 +35,15 @@ const (
 )
 
 var (
-	ErrCrossShard       = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
-	ErrBadCommit        = errors.New("kvraft: a commit needs a valid shard, 1 to 4096 writes, at most 4096 reads and 256 ranges, isolation snapshot or serializable, and a client ID")
-	ErrSnapshotAhead    = errors.New("kvraft: this node has not applied that snapshot yet")
-	ErrSnapshotTooOld   = errors.New("kvraft: snapshot too old, its versions were vacuumed")
-	ErrIsolationTooWeak = errors.New("kvraft: this cluster only accepts serializable commits (--min-isolation serializable)")
-	ErrBadRange         = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
-	errStaleRequest     = errors.New("kvraft: a newer request from this client was already applied")
+	ErrCrossShard         = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
+	ErrBadCommit          = errors.New("kvraft: a commit needs a valid shard, 1 to 4096 writes, at most 4096 reads and 256 ranges, isolation snapshot or serializable, and a client ID")
+	ErrSnapshotAhead      = errors.New("kvraft: this node has not applied that snapshot yet")
+	ErrSnapshotTooOld     = errors.New("kvraft: snapshot too old, its versions were vacuumed")
+	ErrIsolationTooWeak   = errors.New("kvraft: this cluster only accepts serializable commits (--min-isolation serializable)")
+	ErrRangesNotEnabled   = errors.New("kvraft: this group does not take ranged commits yet: a replica may run an older YAD")
+	ErrRangesNotSupported = errors.New("kvraft: the server is an older YAD without ranged commits; nothing was committed")
+	ErrBadRange           = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
+	errStaleRequest       = errors.New("kvraft: a newer request from this client was already applied")
 )
 
 // TxnWrite is one buffered write of a transaction; Delete writes a tombstone.
@@ -166,6 +170,8 @@ func (server *Server) applyCommit(command Command) applyResult {
 func (server *Server) commitConflict(command Command) (string, error) {
 	txnState := server.state.Txn[command.Shard]
 	switch {
+	case len(command.ReadRanges) > 0 && server.state.Protocol < raft.ProtocolLevel:
+		return AbortRangesNotEnabled, nil
 	case command.Snapshot > txnState.Clock:
 		return AbortInvalidSnapshot, nil
 	case command.Snapshot < txnState.Watermark:

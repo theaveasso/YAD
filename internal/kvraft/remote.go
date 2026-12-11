@@ -26,10 +26,11 @@ type RemoteStore struct {
 	// ReadMode is sent as read= with every GET: log, readindex, lease or follower (empty: the server's default, readindex).
 	ReadMode string
 
-	addresses  []string
-	httpClient *http.Client
-	retryFor   time.Duration
-	scanPage   int
+	addresses     []string
+	httpClient    *http.Client
+	retryFor      time.Duration
+	scanPage      int
+	dropCutRanges bool
 
 	clientID uint64
 	sequence atomic.Uint64

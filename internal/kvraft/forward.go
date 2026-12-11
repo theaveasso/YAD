@@ -135,7 +135,7 @@ func (server *Server) executeLocally(ctx context.Context, command Command, selfI
 		return result
 	case errors.Is(err, ErrWrongGroup):
 		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.configNumber()), outcome: "wrong_group"}
-	case errors.Is(err, ErrTimeout), errors.Is(err, ErrSnapshotAhead):
+	case errors.Is(err, ErrTimeout), errors.Is(err, ErrSnapshotAhead), errors.Is(err, ErrRangesNotEnabled):
 		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "timeout"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return cancelledAnswer(err)

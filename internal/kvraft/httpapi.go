@@ -21,6 +21,7 @@ type Status struct {
 	Group     int   `json:"group"`
 	ConfigNum int   `json:"configNum"`
 	Shards    []int `json:"shards"`
+	Protocol  int   `json:"protocol"`
 }
 
 const (
@@ -148,6 +149,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		serve(response, request, OperationTxnScan, nil)
 	})
 	mux.HandleFunc("POST /txn/commit", serveWithBody(OperationCommit))
+	mux.HandleFunc("POST /txn/commit-ranged", serveWithBody(OperationCommit))
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationDelete, nil)
 	})
@@ -165,7 +167,7 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	mux.HandleFunc("GET /status", func(response http.ResponseWriter, request *http.Request) {
 		term, isLeader := server.node.State()
 		server.stateMu.RLock()
-		status := Status{ID: id, Term: term, Leader: isLeader, LeaderID: server.node.LeaderID(), Group: server.options.Group, ConfigNum: server.state.Current.Num, Shards: []int{}}
+		status := Status{ID: id, Term: term, Leader: isLeader, LeaderID: server.node.LeaderID(), Group: server.options.Group, ConfigNum: server.state.Current.Num, Shards: []int{}, Protocol: server.state.Protocol}
 		for shard := range server.state.Status {
 			if server.state.serves(shard) {
 				status.Shards = append(status.Shards, shard)

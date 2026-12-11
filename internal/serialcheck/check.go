@@ -28,14 +28,17 @@ type Scan struct {
 	Saw   map[string]string
 }
 
-// Txn is one transaction. Every value it writes names it, histories have no deletes, and a read-only transaction is Committed with no Writes.
+// Txn is one transaction: every value it writes names it, Deletes lists the Writes that were deletes, a read-only one is Committed with no Writes.
+// With Snapshot set, a key it found absent read the newest version at or below Snapshot (which must be a delete); without, the initial "does not exist".
 type Txn struct {
 	ID        string
 	Committed bool
 	CommitTs  uint64
+	Snapshot  uint64
 	Reads     []Read
 	Scans     []Scan
 	Writes    []string
+	Deletes   []string
 }
 
 // Edge says From must come before To in any serial order.
@@ -50,8 +53,14 @@ func (edge Edge) String() string {
 	return fmt.Sprintf("%s -%s(%s)-> %s", edge.From, edge.Kind, edge.Key, edge.To)
 }
 
+type version struct {
+	writer  string
+	ts      uint64
+	deleted bool
+}
+
 type graph struct {
-	versions map[string][]string
+	versions map[string][]version
 	edges    map[string][]Edge
 }
 
@@ -68,15 +77,29 @@ func (graph *graph) read(reader Txn, key, saw, kind string) error {
 	}
 	versions := graph.versions[key]
 	if len(versions) == 0 {
-		versions = []string{""}
+		versions = []version{{deleted: true}}
 	}
-	position := slices.Index(versions, saw)
-	if position < 0 {
+	position := slices.IndexFunc(versions, func(candidate version) bool { return candidate.writer == saw })
+	if saw == "" && reader.Snapshot > 0 {
+		position = 0
+		for index, candidate := range versions {
+			if candidate.ts <= reader.Snapshot {
+				position = index
+			}
+		}
+		if !versions[position].deleted {
+			return fmt.Errorf("serialcheck: %s found %s absent at %d, but %s's value was visible", reader.ID, key, reader.Snapshot, versions[position].writer)
+		}
+	}
+	switch {
+	case position < 0:
 		return fmt.Errorf("serialcheck: %s read %s written by %s, which did not commit", reader.ID, key, saw)
+	case saw != "" && versions[position].deleted:
+		return fmt.Errorf("serialcheck: %s read a value of %s from %s, which deleted it", reader.ID, key, saw)
 	}
-	graph.add(saw, reader.ID, ReadDependency, key)
+	graph.add(versions[position].writer, reader.ID, ReadDependency, key)
 	if position+1 < len(versions) {
-		graph.add(reader.ID, versions[position+1], kind, key)
+		graph.add(reader.ID, versions[position+1].writer, kind, key)
 	}
 	return nil
 }
@@ -91,15 +114,15 @@ func Check(history []Txn) ([]Edge, error) {
 	}
 	writers := slices.Clone(committed)
 	sort.Slice(writers, func(first, second int) bool { return writers[first].CommitTs < writers[second].CommitTs })
-	built := &graph{versions: map[string][]string{}, edges: map[string][]Edge{}}
+	built := &graph{versions: map[string][]version{}, edges: map[string][]Edge{}}
 	for _, writer := range writers {
 		for _, key := range writer.Writes {
 			if len(built.versions[key]) == 0 {
-				built.versions[key] = []string{""}
+				built.versions[key] = []version{{deleted: true}}
 			}
 			versions := built.versions[key]
-			built.add(versions[len(versions)-1], writer.ID, WriteDependency, key)
-			built.versions[key] = append(versions, writer.ID)
+			built.add(versions[len(versions)-1].writer, writer.ID, WriteDependency, key)
+			built.versions[key] = append(versions, version{writer: writer.ID, ts: writer.CommitTs, deleted: slices.Contains(writer.Deletes, key)})
 		}
 	}
 	for _, txn := range committed {
