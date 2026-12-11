@@ -256,6 +256,8 @@ A storage format bump (refuse the old disk, `make down && make up`) would stop t
 
 That closes (a): an old replica is never asked to apply a ranged commit, because the level is raised only after every replica has said it is new. For (b) the check can't live on the server, because the old server is the one that drops the field. So the **client** sends ranged commits to a new route, `POST /txn/commit-ranged`; an M9b server has no such route and answers 404, and `RemoteTxn` turns that into `ErrRangesNotSupported`: nothing committed. A forwarding follower keeps the path, so a new follower in front of an old leader gets the same 404.
 
+On the kind cluster, a rolling `make up` from the M9c build to this one (3 groups, disks kept) took 46 s; `/status` answered without a `protocol` field from the old pods, then `"protocol":0` once from a new one, then `"protocol":1` from every group about 2 s later. The whole e2e suite afterwards: 13/13 in 420 s (chaos 7130 operations, reads under chaos 7053, S3 restore at index 15216 caught up in 7 s, add-group 7646 operations settled in 21 s, bank 728 commits and 428 audits at 800, change feed and phantom demo OK).
+
 The cost: the level only goes up. An M9b binary that rejoins a raised group would apply ranged commits without the ranges again.
 
 ## Checking serializability: the serialization graph
@@ -346,7 +348,7 @@ The second (`history_http_test.go`, fix pass) goes through what a real client us
 
 **The bank, serializable, with bookings.** The M8 bank workload got a fourth kind of client: a **booker** picks one of 4 slots, scans it, books it if it is empty and cancels the booking if it isn't. The auditors scan all bookings at their snapshot and check every slot has at most one. It runs with `--min-isolation serializable` on the M3 unreliable transport, with the nemesis crashing and partitioning replicas, the bank shard's leader crashed every 0.7 s, and the shard moved between groups twice. One run: 158 commits, 63 `write_conflict` and 5 `read_range_conflict` aborts, 26 unknown outcomes, 26 bookings and 26 cancellations, 142 audits all at 800 and never a double booking, 19 leader kills, 2 moves. The same bookers under snapshot isolation on a healthy cluster double-book within 3 s (204 audits saw it). No commit or audit counts are asserted: those floors were what made earlier tests flaky.
 
-`go test -race -short ./...`: 35 new tests. The kvraft package takes 177 s on CI under `-race` (157 s before M9c). Timed alone under `-race -short`, the new tests that start clusters take about 18 s (the serializable fault run 10.6 s, the SI bookings control 3.3 s, the two move tests 2.7 s, the phantom demo 0.9 s); the 300 s limit is still some way off, but it is the package to watch.
+`go test -race -short ./...`: 35 new tests. The kvraft package takes 177 s on CI under `-race` (157 s before M9c). Timed alone under `-race -short`, the new tests that start clusters take about 18 s (the serializable fault run 10.6 s, the SI bookings control 3.3 s, the two move tests 2.7 s, the phantom demo 0.9 s); the 300 s limit is still some way off, but it is the package to watch. After the fix pass (protocol gate, the HTTP history driver, caps) it is 186 s on CI.
 
 ## What went wrong on the way
 
