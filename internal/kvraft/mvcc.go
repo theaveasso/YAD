@@ -8,7 +8,7 @@ import (
 )
 
 // ErrStorageFormat means stored data or a snapshot was written by an older, incompatible YAD.
-var ErrStorageFormat = errors.New("kvraft: data is not in the M8 storage format (written by an older YAD?); start from an empty disk")
+var ErrStorageFormat = errors.New("kvraft: data is not in this version's storage format (written by an older YAD?); start from an empty disk")
 
 const vacuumChunk = 1024
 
@@ -27,6 +27,7 @@ type shardTxnState struct {
 	Outcomes   map[uint64]CommitOutcome
 	VacuumFrom []byte
 	VacuumKept bool
+	FeedFloor  uint64
 }
 
 func (txnState shardTxnState) clone() shardTxnState {
@@ -118,8 +119,11 @@ func (server *Server) newestCommitTs(shard int, key []byte) (uint64, error) {
 func appliedVersions(pairs []kv.KV, clocks [len(groupState{}.Txn)]uint64) []kv.KV {
 	applied := pairs[:0]
 	for _, pair := range pairs {
-		shard, _, commitTs, err := parseStorageKey(pair.Key)
-		if err == nil && commitTs > clocks[shard] {
+		shard, commitTs, err := parseFeedKey(pair.Key)
+		if err != nil {
+			shard, _, commitTs, err = parseStorageKey(pair.Key)
+		}
+		if err == nil && shard < len(clocks) && commitTs > clocks[shard] {
 			continue
 		}
 		applied = append(applied, pair)
@@ -134,16 +138,18 @@ func (state *groupState) clocks() (clocks [len(groupState{}.Txn)]uint64) {
 	return clocks
 }
 
-func (server *Server) writeVersions(shard int, writes []TxnWrite) (uint64, error) {
+func (server *Server) writeVersions(shard int, writes []TxnWrite, txn bool) (uint64, error) {
 	txnState := &server.state.Txn[shard]
 	commitTs := txnState.Clock + 1
-	puts := make([]kv.KV, 0, len(writes))
+	puts := make([]kv.KV, 0, len(writes)+1)
 	for _, write := range writes {
 		puts = append(puts, kv.KV{Key: storageKey(shard, write.Key, commitTs), Value: encodeVersion(write.Value, write.Delete)})
 	}
+	puts = append(puts, kv.KV{Key: feedKey(shard, commitTs), Value: encodeEvent(txn, writes)})
 	if err := writeAll(server.store, puts, nil); err != nil {
 		return 0, err
 	}
 	txnState.Clock = commitTs
+	server.signalFeed()
 	return commitTs, nil
 }

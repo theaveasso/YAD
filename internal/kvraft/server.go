@@ -65,7 +65,13 @@ type Server struct {
 	state           groupState
 	shardsInstalled atomic.Int64
 
-	versionsVacuumed atomic.Int64
+	versionsVacuumed   atomic.Int64
+	eventsSent         atomic.Int64
+	feedTrimmedAnswers atomic.Int64
+	consumers          consumerLags
+
+	feedMu      sync.Mutex
+	feedChanged chan struct{}
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
@@ -154,6 +160,12 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 			return nil, err
 		}
 	}
+	if command.Operation == OperationChanges || command.Operation == OperationChangesSnapshot {
+		if !server.IsLeader() {
+			return nil, ErrNotLeader
+		}
+		return server.readFeed(ctx, command)
+	}
 	shard := shardctrl.ShardOf(command.Key)
 	if command.Operation == OperationSnapshotGet {
 		if !server.IsLeader() {
@@ -240,6 +252,7 @@ func (server *Server) installSnapshot(message raft.ApplyMsg) {
 	}
 	server.state = state
 	server.sizeAfterSnapshot = server.persister.StateSize()
+	server.signalFeed()
 }
 
 func snapshotDue(stateSize, sizeAfterSnapshot, limit int) bool {

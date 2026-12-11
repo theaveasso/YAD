@@ -127,7 +127,7 @@ func (server *Server) applyClientCommand(command Command) applyResult {
 	}
 	state.remember(shard, command)
 	write := TxnWrite{Key: command.Key, Value: command.Value, Delete: command.Operation == OperationDelete}
-	_, result.err = server.writeVersions(shard, []TxnWrite{write})
+	_, result.err = server.writeVersions(shard, []TxnWrite{write}, false)
 	return result
 }
 
@@ -151,6 +151,7 @@ func (server *Server) applyInstallShard(command Command) {
 	}
 	state.Status[command.Shard] = shardConfirming
 	server.shardsInstalled.Add(1)
+	server.signalFeed()
 }
 
 func (server *Server) applyDeleteShard(command Command) error {

@@ -3,6 +3,7 @@ package kvraft
 import (
 	"bytes"
 	"encoding/gob"
+	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -22,6 +23,10 @@ const (
 	OperationSnapshotGet      = "snapshot-get"
 	OperationCommit           = "commit"
 	OperationAdvanceWatermark = "advance-watermark"
+
+	OperationChanges         = "changes"
+	OperationChangesSnapshot = "changes-snapshot"
+	OperationTrimFeed        = "trim-feed"
 )
 
 type Command struct {
@@ -44,6 +49,12 @@ type Command struct {
 	Reads      [][]byte
 	Writes     []TxnWrite
 	Watermarks [shardctrl.NumShards]uint64
+
+	After      uint64
+	Limit      int
+	Wait       time.Duration
+	Consumer   string
+	FeedFloors [shardctrl.NumShards]uint64
 }
 
 func encodeCommand(command Command) ([]byte, error) {

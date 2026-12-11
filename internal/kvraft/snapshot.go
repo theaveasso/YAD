@@ -8,7 +8,7 @@ import (
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
-const storageFormat = 8
+const storageFormat = 9
 
 type storeSnapshot struct {
 	Format int

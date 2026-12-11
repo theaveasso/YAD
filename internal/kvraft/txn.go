@@ -124,7 +124,7 @@ func (server *Server) applyCommit(command Command) applyResult {
 		return result
 	}
 	if outcome.Reason == "" && len(command.Writes) > 0 {
-		outcome.CommitTs, result.err = server.writeVersions(shard, command.Writes)
+		outcome.CommitTs, result.err = server.writeVersions(shard, command.Writes, true)
 		if result.err != nil {
 			return result
 		}
