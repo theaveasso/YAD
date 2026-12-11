@@ -155,3 +155,30 @@ func TestBankCatchesLostUpdatesWithoutConflictCheck(t *testing.T) {
 	}
 	t.Logf("caught, as it should be: %v", err)
 }
+
+func TestSharedWriteSkewScenario(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, 0, 1, 2)
+	begin := func(key []byte, serializable bool) (txnworkload.Txn, error) {
+		isolation := IsolationSnapshot
+		if serializable {
+			isolation = IsolationSerializable
+		}
+		txn, err := store.Begin(key, isolation)
+		if err != nil {
+			return nil, err
+		}
+		return bankTxn{txn}, nil
+	}
+	underSnapshot, err := txnworkload.RunWriteSkew(begin, "ward-si", false)
+	if err != nil || underSnapshot.RuleHeld() {
+		t.Fatalf("snapshot isolation: %+v, %v; want the rule broken", underSnapshot, err)
+	}
+	underSerializable, err := txnworkload.RunWriteSkew(begin, "ward-ser", true)
+	if err != nil || !underSerializable.RuleHeld() || underSerializable.BobAbortReason != AbortReadConflict {
+		t.Fatalf("serializable: %+v, %v; want the rule held and bob aborted", underSerializable, err)
+	}
+	for _, step := range append(underSnapshot.Steps, underSerializable.Steps...) {
+		t.Log(step)
+	}
+}

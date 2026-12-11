@@ -26,6 +26,10 @@ const usage = `commands:
   get <key>             read a key
   del <key>             delete a key
   scan <start> [end]    list keys in [start, end)
+  begin <key> [serializable]
+                        start a transaction in <key>'s shard (--engine remote);
+                        get/put/del then work inside it until commit or abort
+  commit | abort        finish the open transaction
   stats                 latency percentiles per command
   help                  show this
   exit                  quit`
@@ -34,6 +38,7 @@ func main() {
 	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm | remote")
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
 	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
+	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew")
 	flag.Parse()
 
 	store, err := openStore(*engineName, *dataDir, *addresses)
@@ -43,8 +48,24 @@ func main() {
 	}
 	defer store.Close()
 
+	var begin beginFunc
+	remote, isRemote := store.(*kvraft.RemoteStore)
+	if isRemote {
+		begin = remoteBegin(remote)
+	}
+	if *demo != "" {
+		if *demo != "write-skew" || !isRemote {
+			fmt.Fprintln(os.Stderr, "yad: --demo write-skew needs --engine remote")
+			os.Exit(2)
+		}
+		if err := runWriteSkewDemo(beginWith(remote), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "yad:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	fmt.Printf("yad (%s engine). Type 'help' for commands.\n", *engineName)
-	runShell(store, os.Stdin, os.Stdout)
+	runShellWith(store, begin, os.Stdin, os.Stdout)
 }
 
 func openStore(engineName, dataDir, addresses string) (kv.Store, error) {
@@ -66,6 +87,11 @@ func openStore(engineName, dataDir, addresses string) (kv.Store, error) {
 }
 
 func runShell(store kv.Store, input io.Reader, output io.Writer) {
+	runShellWith(store, nil, input, output)
+}
+
+func runShellWith(store kv.Store, begin beginFunc, input io.Reader, output io.Writer) {
+	session := &txnSession{begin: begin}
 	latencies := map[string]*metrics.Histogram{}
 	lineScanner := bufio.NewScanner(input)
 
@@ -92,7 +118,13 @@ func runShell(store kv.Store, input io.Reader, output io.Writer) {
 		}
 
 		startedAt := time.Now()
-		result, err := runCommand(store, command, args)
+		var result string
+		var err error
+		if session.handles(command) {
+			result, err = session.run(command, args)
+		} else {
+			result, err = runCommand(store, command, args)
+		}
 		elapsed := time.Since(startedAt)
 
 		if errors.Is(err, errUsage) {
