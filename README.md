@@ -14,6 +14,7 @@ Kubernetes deployment built from code. Standard library only.
 | M5 | Snapshots uploaded to S3 (hand-written SigV4 client); a node whose disk is wiped restores from S3 and catches up |
 | M6 | Chaos Mesh kills, partitions and slows pods while a recording client checks every answer for linearizability |
 | M7 | 12 hash shards over several Raft groups; a shard controller; `make add-group` moves shards to a new group live |
+| M8 | MVCC versions and single-shard transactions: snapshot isolation with first-committer-wins, an optional serializable check, a write-skew demo |
 
 Design: [`docs/superpowers/specs/2026-12-09-yad-design.md`](docs/superpowers/specs/2026-12-09-yad-design.md) ·
 Journal: [`docs/journal/`](docs/journal/)
@@ -216,6 +217,43 @@ Before the next `make add-group`, check that `/ctrl/query` on a controller pod
 returns a config number at least as high as every group's `configNum` in
 `/status`; if it is lower (the survivor had missed the newest config), or all
 three disks are gone, the configs are lost: `make down && make up`.
+
+### Transactions (MVCC, snapshot isolation)
+
+Every write makes a new **version** of the key, stamped with its shard's commit
+timestamp (a counter per shard that moves with the shard). A transaction reads
+one consistent snapshot and commits all its writes atomically, as one Raft entry.
+Transactions stay inside **one shard**: keys that share a `{tag}` are hashed by
+the tag alone, so `{ward-7}alice` and `{ward-7}bob` are always in the same shard.
+
+```sh
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080
+> begin {ward-7}alice serializable   # BEGIN serializable: shard 5, snapshot 12
+> get {ward-7}bob                    # read at the snapshot
+> put {ward-7}alice off              # buffered in the client
+> commit                             # COMMITTED at 13, or ABORTED: read_conflict
+
+go run ./cmd/yad --engine remote --addrs 127.0.0.1:8080 --demo write-skew
+```
+
+| Isolation | Commit is refused when | Two doctors each take themselves off call |
+|---|---|---|
+| `snapshot` (default) | a key it **writes** got a newer version after its snapshot (`write_conflict`: first committer wins) | both commit: nobody is on call (**write skew**) |
+| `serializable` | also: a key it **read** got a newer version after its snapshot (`read_conflict`) | the second one aborts: one doctor stays on call |
+
+| HTTP | What it does |
+|---|---|
+| `POST /txn/begin?key=K` | goes through the log; answers `{"shard":S,"snapshot":T}` |
+| `GET /kv/K?shard=S&snapshot=T` | the newest version of K at or before T (410 if T is older than the vacuum watermark) |
+| `POST /txn/commit` | `{"shard","snapshot","isolation","reads":[...],"writes":[{"key","value","delete"}]}` → `{"committed":true,"commitTs":N}` or `{"committed":false,"reason":"write_conflict"}` |
+
+Old versions are vacuumed: every 5 s the leader proposes a watermark (the shard
+clock of 30 s ago), and versions no snapshot can read any more are deleted, so a
+transaction has 30 s. Metrics: `yad_txn_commits_total`, `yad_txn_aborts_total{reason}`,
+`yad_mvcc_versions_vacuumed_total`; dashboard panel "Transactions per second".
+`TestE2EBankTransfersSurviveLeaderKill` moves money between 8 accounts for 40 s
+and deletes the owning group's leader pod halfway: every audit sees the same total.
+An M7 cluster's data has no version headers, so move to M8 with `make down && make up`.
 
 The first `make up` downloads about 1–2 GB of images and can take 15 minutes or
 more; later runs load the monitoring images from the local Docker cache. If you

@@ -102,8 +102,7 @@ func (txn *RemoteTxn) Delete(key []byte) error {
 	return txn.buffer(commitWrite{Key: string(key), Delete: true})
 }
 
-// Commit sends the snapshot, the writes and (serializable only) the reads; an abort is an outcome, not an error.
-// A read-only transaction has nothing to check: it read one snapshot, so it commits without a request.
+// Commit sends the snapshot, the writes and (serializable only) the reads; read-only transactions send nothing.
 func (txn *RemoteTxn) Commit() (CommitOutcome, error) {
 	request := commitRequest{Shard: txn.started.Shard, Snapshot: txn.started.Snapshot, Isolation: txn.isolation, Writes: txn.writes}
 	if txn.isolation == IsolationSerializable {

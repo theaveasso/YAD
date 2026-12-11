@@ -56,9 +56,7 @@ func (client *Client) Query(ctx context.Context, num int) (Config, error) {
 
 const latestReplicaTimeout = 500 * time.Millisecond
 
-// Latest asks every replica for its newest config and returns the highest-numbered answer
-// once a majority has answered (including the last known leader, which has applied every change this client made),
-// or once every replica has answered or timed out.
+// Latest returns the highest config among a majority of replicas that includes the last known leader.
 func (client *Client) Latest(ctx context.Context) (Config, error) {
 	ctx, cancel := context.WithTimeout(ctx, latestReplicaTimeout)
 	defer cancel()
