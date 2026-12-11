@@ -40,7 +40,8 @@ type Server struct {
 	persister raft.Persister
 	options   ServerOptions
 
-	lastSequence map[uint64]uint64
+	lastSequence      map[uint64]uint64
+	sizeAfterSnapshot int
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
@@ -155,10 +156,15 @@ func (server *Server) installSnapshot(message raft.ApplyMsg) {
 		panic(err)
 	}
 	server.lastSequence = lastSequence
+	server.sizeAfterSnapshot = server.persister.StateSize()
+}
+
+func snapshotDue(stateSize, sizeAfterSnapshot, limit int) bool {
+	return limit > 0 && stateSize >= limit && stateSize-sizeAfterSnapshot >= limit/2
 }
 
 func (server *Server) snapshotIfNeeded(index int) {
-	if server.options.MaxRaftStateBytes <= 0 || server.persister.StateSize() < server.options.MaxRaftStateBytes {
+	if !snapshotDue(server.persister.StateSize(), server.sizeAfterSnapshot, server.options.MaxRaftStateBytes) {
 		return
 	}
 	data, err := encodeSnapshot(server.store, server.lastSequence)
@@ -166,6 +172,9 @@ func (server *Server) snapshotIfNeeded(index int) {
 		panic(err)
 	}
 	term, taken := server.node.Snapshot(index, data)
+	if taken {
+		server.sizeAfterSnapshot = server.persister.StateSize()
+	}
 	if taken && server.options.OnSnapshot != nil {
 		server.options.OnSnapshot(index, term, data)
 	}
