@@ -4,3 +4,4 @@ data/
 docs/
 infra/**/.terraform/
 infra/
+.env

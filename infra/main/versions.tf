@@ -14,9 +14,5 @@ terraform {
       source  = "tehcyx/kind"
       version = "0.13.0"
     }
-    random = {
-      source  = "hashicorp/random"
-      version = "3.9.1"
-    }
   }
 }

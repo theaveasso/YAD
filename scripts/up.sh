@@ -43,7 +43,7 @@ tofu -chdir="$repo_root/infra/main" apply -input=false -auto-approve -var "yad_i
 cat <<MESSAGE
 
 YAD        http://localhost:8080   (curl localhost:8080/status)
-Grafana    http://localhost:3000   user admin, password: make grafana-password
+Grafana    http://localhost:3000   user admin, password: GRAFANA_ADMIN_PASSWORD in .env
 Prometheus http://localhost:9090
 kubectl    kubectl --context kind-yad get pods
 MESSAGE

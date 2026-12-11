@@ -1,8 +1,3 @@
-resource "random_password" "grafana" {
-  length  = 20
-  special = false
-}
-
 resource "helm_release" "monitoring" {
   name             = "monitoring"
   namespace        = "monitoring"
@@ -17,7 +12,14 @@ resource "helm_release" "monitoring" {
   set_sensitive = [
     {
       name  = "grafana.adminPassword"
-      value = random_password.grafana.result
+      value = var.grafana_admin_password
+    }
+  ]
+
+  set = [
+    {
+      name  = "grafana.podAnnotations.yad/admin-password-sha256"
+      value = sha256(var.grafana_admin_password)
     }
   ]
 }

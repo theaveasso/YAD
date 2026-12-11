@@ -9,8 +9,3 @@ output "grafana_url" {
 output "prometheus_url" {
   value = "http://localhost:9090"
 }
-
-output "grafana_password" {
-  value     = random_password.grafana.result
-  sensitive = true
-}

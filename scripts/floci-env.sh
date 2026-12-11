@@ -1,6 +1,9 @@
+source "$repo_root/scripts/load-env.sh"
+
 floci_url="http://localhost:4566"
-export AWS_ACCESS_KEY_ID="floci-local"
-export AWS_SECRET_ACCESS_KEY="floci-local"
-export AWS_REGION="us-east-1"
 unset AWS_PROFILE AWS_SESSION_TOKEN
+export AWS_ACCESS_KEY_ID="$FLOCI_ACCESS_KEY_ID"
+export AWS_SECRET_ACCESS_KEY="$FLOCI_SECRET_ACCESS_KEY"
+export AWS_REGION="us-east-1"
 export TF_VAR_aws_endpoint="$floci_url"
+export TF_VAR_grafana_admin_password="$GRAFANA_ADMIN_PASSWORD"

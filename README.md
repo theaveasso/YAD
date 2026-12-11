@@ -36,6 +36,7 @@ Needs Docker Desktop, [kind](https://kind.sigs.k8s.io/), [OpenTofu](https://open
 `kubectl`, `make`, and bash (on Windows: Git Bash; `make` finds it).
 
 ```sh
+cp .env.example .env   # then set GRAFANA_ADMIN_PASSWORD (12+ characters)
 make up
 ```
 
@@ -50,7 +51,7 @@ S3, then applies two OpenTofu stages:
 | What | Where |
 |---|---|
 | YAD (any pod; followers forward to the leader) | `curl -X PUT localhost:8080/kv/color -d blue` |
-| Grafana, dashboard "YAD" | http://localhost:3000, user `admin`, password from `make grafana-password` |
+| Grafana, dashboard "YAD" | http://localhost:3000, user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env` |
 | Prometheus | http://localhost:9090 |
 | Pods | `kubectl --context kind-yad get pods` |
 
@@ -73,7 +74,14 @@ more; later runs load the monitoring images from the local Docker cache. If you
 change the `kube-prometheus-stack` version, update
 `infra/main/monitoring-images.txt` too (a stale list only means slower installs).
 
-**Credentials:** the OpenTofu code contains none. The scripts give Floci a dummy
-login (`scripts/floci-env.sh`); against real AWS, OpenTofu uses your normal AWS
-credentials, and `infra/main` is initialised without `floci.s3.tfbackend`. Run
-other OpenTofu commands through `bash scripts/tofu.sh <command>`.
+**Credentials:** none are in the code. Every infrastructure secret comes from
+`.env` (git-ignored, excluded from Docker builds; see `.env.example`): the Grafana
+admin password and Floci's login. The scripts read `.env` line by line without
+executing it and stop with a clear message if a value is missing. Changing the
+password in `.env` and running `make up` again restarts Grafana with the new one.
+Floci's login replaces any AWS login in your shell, so real keys are never sent
+to the emulator; against real AWS, OpenTofu uses your normal AWS credentials and
+`infra/main` is initialised without `floci.s3.tfbackend`. Run other OpenTofu
+commands through `bash scripts/tofu.sh <command>`.
+
+All services listen on `127.0.0.1` only.

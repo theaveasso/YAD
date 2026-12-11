@@ -8,3 +8,5 @@
 *.tfstate.backup
 
 infra/main/yad-config
+
+.env
