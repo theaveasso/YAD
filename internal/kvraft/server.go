@@ -192,6 +192,9 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 		command.ProposedAt = time.Now().UnixNano()
 	}
 	shard := commandShard(command)
+	if command.Operation == OperationTxnScan {
+		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.readScan(command) })
+	}
 	if command.Operation == OperationSnapshotGet {
 		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.snapshotGet(command) })
 	}

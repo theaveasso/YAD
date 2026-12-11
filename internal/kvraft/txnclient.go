@@ -21,6 +21,7 @@ type commitRequest struct {
 	Snapshot  uint64        `json:"snapshot"`
 	Isolation Isolation     `json:"isolation,omitempty"`
 	Reads     []string      `json:"reads,omitempty"`
+	Ranges    []KeyRange    `json:"ranges,omitempty"`
 	Writes    []commitWrite `json:"writes"`
 }
 

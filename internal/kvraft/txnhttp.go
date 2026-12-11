@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+
+	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 const txnCommitted = "committed"
@@ -18,12 +20,28 @@ func snapshotGetCommand(command Command, query url.Values) (Command, error) {
 	return command, err
 }
 
+func txnScanCommand(command Command, query url.Values) (Command, error) {
+	command, err := snapshotGetCommand(command, query)
+	if err != nil {
+		return command, err
+	}
+	if command.Shard < 0 || command.Shard >= shardctrl.NumShards {
+		return command, ErrBadRange
+	}
+	command.Operation = OperationTxnScan
+	command.Key, command.End = []byte(query.Get("start")), []byte(query.Get("end"))
+	limit, err := uintParameter(query, "limit", maxChangesPerRead)
+	command.Limit = int(min(limit, maxChangesPerRead))
+	return command, err
+}
+
 func commitCommand(command Command, body []byte) (Command, error) {
 	var request commitRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		return command, err
 	}
 	command.Shard, command.Snapshot, command.Isolation = request.Shard, request.Snapshot, request.Isolation
+	command.ReadRanges = request.Ranges
 	for _, key := range request.Reads {
 		command.Reads = append(command.Reads, []byte(key))
 	}

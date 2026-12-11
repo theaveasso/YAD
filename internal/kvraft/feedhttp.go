@@ -63,7 +63,7 @@ func feedCommand(command Command, shardText string, query url.Values) (Command, 
 
 func commandShard(command Command) int {
 	switch command.Operation {
-	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot:
+	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot, OperationTxnScan:
 		return command.Shard
 	}
 	return shardctrl.ShardOf(command.Key)

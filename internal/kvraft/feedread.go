@@ -181,11 +181,15 @@ func (server *Server) changesSnapshot(shard int, at uint64, after []byte, limit 
 	case at < txnState.Watermark:
 		return SnapshotPage{}, ErrSnapshotTooOld
 	}
-	page := SnapshotPage{Shard: shard, At: at, Pairs: []SnapshotPair{}}
 	start, end := shardRange(shard)
 	if len(after) > 0 {
 		start = keyVersionsEnd(shard, after)
 	}
+	return server.visibleRange(shard, at, start, end, limit)
+}
+
+func (server *Server) visibleRange(shard int, at uint64, start, end []byte, limit int) (SnapshotPage, error) {
+	page := SnapshotPage{Shard: shard, At: at, Pairs: []SnapshotPair{}}
 	var decidedKey []byte
 	for {
 		pairs, err := scanLimit(server.store, start, end, vacuumChunk)

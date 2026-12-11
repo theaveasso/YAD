@@ -31,6 +31,7 @@ var (
 	ErrBadCommit      = errors.New("kvraft: a commit needs a valid shard, at least one write, isolation snapshot or serializable, and a client ID")
 	ErrSnapshotAhead  = errors.New("kvraft: this node has not applied that snapshot yet")
 	ErrSnapshotTooOld = errors.New("kvraft: snapshot too old, its versions were vacuumed")
+	ErrBadRange       = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
 	errStaleRequest   = errors.New("kvraft: a newer request from this client was already applied")
 )
 
@@ -207,4 +208,40 @@ func (server *Server) snapshotGet(command Command) ([]byte, error) {
 		err = kv.ErrNotFound
 	}
 	return value, err
+}
+
+func (server *Server) snapshotScan(command Command) (SnapshotPage, error) {
+	keyRange := KeyRange{Start: command.Key, End: command.End}
+	if !keyRange.valid() {
+		return SnapshotPage{}, ErrBadRange
+	}
+	shard := command.Shard
+	if shardctrl.ShardOf(keyRange.Start) != shard {
+		return SnapshotPage{}, ErrCrossShard
+	}
+	limit := command.Limit
+	if limit <= 0 || limit > maxChangesPerRead {
+		limit = maxChangesPerRead
+	}
+	if !server.state.serves(shard) {
+		return SnapshotPage{}, ErrWrongGroup
+	}
+	txnState := server.state.Txn[shard]
+	switch {
+	case command.Snapshot > txnState.Clock:
+		return SnapshotPage{}, ErrSnapshotAhead
+	case command.Snapshot < txnState.Watermark:
+		return SnapshotPage{}, ErrSnapshotTooOld
+	}
+	return server.visibleRange(shard, command.Snapshot, storageKey(shard, keyRange.Start, latestPosition), storageKey(shard, keyRange.End, latestPosition), limit)
+}
+
+func (server *Server) readScan(command Command) ([]byte, error) {
+	server.stateMu.RLock()
+	page, err := server.snapshotScan(command)
+	server.stateMu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(page)
 }

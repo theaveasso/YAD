@@ -96,7 +96,7 @@ func (router *router) pickServer(gid int, servers []string, attempt int) string 
 
 func isFollowerRead(command Command) bool {
 	switch command.Operation {
-	case OperationGet, OperationSnapshotGet, OperationChanges, OperationChangesSnapshot:
+	case OperationGet, OperationSnapshotGet, OperationChanges, OperationChangesSnapshot, OperationTxnScan:
 		return command.Read == ReadFollower
 	}
 	return false

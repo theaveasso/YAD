@@ -23,6 +23,7 @@ const (
 	OperationSnapshotGet      = "snapshot-get"
 	OperationCommit           = "commit"
 	OperationAdvanceWatermark = "advance-watermark"
+	OperationTxnScan          = "txn-scan"
 
 	OperationChanges         = "changes"
 	OperationChangesSnapshot = "changes-snapshot"
@@ -33,6 +34,7 @@ const (
 type Command struct {
 	Operation string
 	Key       []byte
+	End       []byte
 	Value     []byte
 	RequestID uint64
 	ClientID  uint64

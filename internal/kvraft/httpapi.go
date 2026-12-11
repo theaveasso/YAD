@@ -44,6 +44,8 @@ func commandFromRequest(request *http.Request, operation string, body []byte) (C
 		return snapshotGetCommand(command, query)
 	case operation == OperationBegin:
 		command.Key = []byte(query.Get("key"))
+	case operation == OperationTxnScan:
+		return txnScanCommand(command, query)
 	case operation == OperationCommit:
 		return commitCommand(command, body)
 	case operation == OperationChanges, operation == OperationChangesSnapshot, operation == OperationHoldSnapshot:
@@ -56,7 +58,7 @@ func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, errBadFeedRequest), errors.Is(err, errBadReadMode):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, ErrBadRange), errors.Is(err, errBadFeedRequest), errors.Is(err, errBadReadMode):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
@@ -69,7 +71,7 @@ func errorAnswer(err error) answer {
 
 var latencyBoundsSeconds = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1}
 
-var operationNames = []string{OperationGet, OperationPut, OperationDelete, OperationBegin, OperationCommit}
+var operationNames = []string{OperationGet, OperationPut, OperationDelete, OperationBegin, OperationCommit, OperationTxnScan}
 
 // NewHTTPHandler serves /kv/<key> (routed to the group that owns the key), /status, /metrics and the shard transfer endpoints.
 func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handler {
@@ -141,6 +143,9 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	mux.HandleFunc("PUT /kv/{key}", serveWithBody(OperationPut))
 	mux.HandleFunc("POST /txn/begin", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationBegin, nil)
+	})
+	mux.HandleFunc("GET /txn/scan", func(response http.ResponseWriter, request *http.Request) {
+		serve(response, request, OperationTxnScan, nil)
 	})
 	mux.HandleFunc("POST /txn/commit", serveWithBody(OperationCommit))
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
