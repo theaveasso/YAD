@@ -25,7 +25,7 @@ func forwardToLeader(response http.ResponseWriter, request *http.Request, body [
 		return false
 	}
 
-	forwarded, err := http.NewRequestWithContext(request.Context(), request.Method, "http://"+leaderAddress+request.URL.Path, bytes.NewReader(body))
+	forwarded, err := http.NewRequestWithContext(request.Context(), request.Method, "http://"+leaderAddress+request.URL.RequestURI(), bytes.NewReader(body))
 	if err != nil {
 		return false
 	}

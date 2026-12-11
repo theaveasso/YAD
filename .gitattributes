@@ -1,1 +1,7 @@
 *.sst binary
+*.sh text eol=lf
+*.tf text eol=lf
+*.tfbackend text eol=lf
+*.hcl text eol=lf
+*.txt text eol=lf
+Makefile text eol=lf

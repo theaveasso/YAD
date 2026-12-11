@@ -12,14 +12,17 @@ resource "kind_cluster" "yad" {
       extra_port_mappings {
         container_port = 30080
         host_port      = 8080
+        listen_address = "127.0.0.1"
       }
       extra_port_mappings {
         container_port = 30300
         host_port      = 3000
+        listen_address = "127.0.0.1"
       }
       extra_port_mappings {
         container_port = 30900
         host_port      = 9090
+        listen_address = "127.0.0.1"
       }
     }
 

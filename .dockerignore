@@ -3,3 +3,4 @@ data/
 .superpowers/
 docs/
 infra/**/.terraform/
+infra/

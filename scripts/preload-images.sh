@@ -8,6 +8,7 @@ archive_dir="$(mktemp -d)"
 trap 'rm -rf "$archive_dir"' EXIT
 
 while read -r image; do
+  image="${image%$'\r'}"
   [ -n "$image" ] || continue
   archive="$archive_dir/image.tar"
   if docker save --platform "$platform" -o "$archive" "$image" 2>/dev/null \

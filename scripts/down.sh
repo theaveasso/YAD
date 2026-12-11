@@ -12,6 +12,7 @@ else
   kind delete cluster --name yad
 fi
 
+kind delete cluster --name yad >/dev/null 2>&1 || true
 docker rm -f floci >/dev/null 2>&1 || true
 docker volume rm yad-floci-data >/dev/null 2>&1 || true
 rm -f "$repo_root"/infra/bootstrap/terraform.tfstate "$repo_root"/infra/bootstrap/terraform.tfstate.backup

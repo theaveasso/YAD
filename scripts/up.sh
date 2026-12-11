@@ -13,7 +13,7 @@ done
 
 if [ -z "$(docker ps -q --filter name=^floci$)" ]; then
   docker rm -f floci >/dev/null 2>&1 || true
-  docker run -d --name floci --restart unless-stopped -p 4566:4566 \
+  MSYS_NO_PATHCONV=1 docker run -d --name floci --restart unless-stopped -p 127.0.0.1:4566:4566 \
     -e FLOCI_STORAGE_MODE=hybrid -e FLOCI_STORAGE_PERSISTENT_PATH=/floci-data \
     -v yad-floci-data:/floci-data "$floci_image" >/dev/null
 fi
@@ -26,6 +26,8 @@ done
 echo "downloading monitoring images once (cached for every later make up)"
 platform="linux/$(docker version --format '{{.Server.Arch}}')"
 while read -r image; do
+  image="${image%$'\r'}"
+  [ -n "$image" ] || continue
   docker image inspect --platform "$platform" "$image" >/dev/null 2>&1 || docker pull -q --platform "$platform" "$image"
 done < "$repo_root/infra/main/monitoring-images.txt"
 

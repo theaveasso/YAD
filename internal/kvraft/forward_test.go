@@ -110,3 +110,16 @@ func TestForwardKeepsClientHeaders(t *testing.T) {
 		t.Fatalf("after a retried PUT with the same client ID and sequence: %d %q, want \"v1\" (the retry must be recognised as a duplicate)", status, body)
 	}
 }
+
+func TestForwardKeepsEscapedKeys(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	for _, escapedKey := range []string{"a%3Fb", "x%2Fy", "h%23i"} {
+		if status, body, _ := send(t, "PUT", cluster.followerURL()+"/kv/"+escapedKey, "value-"+escapedKey, nil); status != http.StatusNoContent {
+			t.Errorf("PUT /kv/%s on a follower: %d %q, want 204", escapedKey, status, body)
+			continue
+		}
+		if status, body, _ := send(t, "GET", cluster.leaderURL()+"/kv/"+escapedKey, "", nil); status != http.StatusOK || body != "value-"+escapedKey {
+			t.Errorf("GET /kv/%s on the leader: %d %q, want 200 %q", escapedKey, status, body, "value-"+escapedKey)
+		}
+	}
+}
