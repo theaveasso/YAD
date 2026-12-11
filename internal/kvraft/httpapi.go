@@ -42,6 +42,8 @@ func commandFromRequest(request *http.Request, operation string, body []byte) (C
 		command.Key = []byte(query.Get("key"))
 	case operation == OperationCommit:
 		return commitCommand(command, body)
+	case operation == OperationChanges, operation == OperationChangesSnapshot:
+		return feedCommand(command, request.PathValue("shard"), query)
 	}
 	return command, nil
 }
@@ -54,6 +56,8 @@ func errorAnswer(err error) answer {
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}
+	case errors.Is(err, ErrFeedTrimmed):
+		return answer{status: http.StatusGone, text: err.Error(), outcome: "feed_trimmed"}
 	default:
 		return answer{status: http.StatusInternalServerError, text: err.Error(), outcome: "error"}
 	}
@@ -75,7 +79,9 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		latencies[operation] = metrics.NewLatencyHistogram(latencyBoundsSeconds...)
 	}
 	record := func(operation string, started time.Time, outcome string) {
-		latencies[operation].Observe(time.Since(started))
+		if histogram, timed := latencies[operation]; timed {
+			histogram.Observe(time.Since(started))
+		}
 		requestCounts.Add(groupLabel + `,operation="` + operation + `",outcome="` + outcome + `"`)
 	}
 
@@ -136,6 +142,12 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 	mux.HandleFunc("DELETE /kv/{key}", func(response http.ResponseWriter, request *http.Request) {
 		serve(response, request, OperationDelete, nil)
 	})
+	mux.HandleFunc("GET /changes/{shard}", func(response http.ResponseWriter, request *http.Request) {
+		serve(response, request, OperationChanges, nil)
+	})
+	mux.HandleFunc("GET /changes/{shard}/snapshot", func(response http.ResponseWriter, request *http.Request) {
+		serve(response, request, OperationChangesSnapshot, nil)
+	})
 	registerShardHandlers(mux, server)
 
 	mux.HandleFunc("GET /status", func(response http.ResponseWriter, request *http.Request) {
@@ -164,7 +176,8 @@ func NewHTTPHandler(server *Server, id int, peerHTTP map[int]string) http.Handle
 		txnAborts.WritePrometheus(response, "yad_txn_aborts_total", "Transactions aborted by reason, counted on the node the client called.")
 		metrics.WriteCounterHeader(response, "yad_mvcc_versions_vacuumed_total", "Old versions this node deleted below the watermark.")
 		metrics.WriteSample(response, "yad_mvcc_versions_vacuumed_total", groupLabel, float64(server.versionsVacuumed.Load()))
-		metrics.WriteHistogramHeader(response, "yad_request_duration_seconds", "Client request latency by operation.")
+		server.writeFeedMetrics(response, groupLabel)
+		metrics.WriteHistogramHeader(response, "yad_request_duration_seconds", "Client request latency by operation; change-feed long-polls are not timed.")
 		for _, operation := range operationNames {
 			latencies[operation].WritePrometheus(response, "yad_request_duration_seconds", groupLabel+`,operation="`+operation+`"`)
 		}

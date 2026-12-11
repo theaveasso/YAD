@@ -17,7 +17,10 @@ import (
 	"github.com/theaveasso/YAD/internal/kv"
 )
 
-var ErrScanUnsupported = errors.New("kvraft: scan is not supported over the cluster yet")
+var (
+	ErrScanUnsupported = errors.New("kvraft: scan is not supported over the cluster yet")
+	ErrNoLeader        = errors.New("kvraft: no leader answered")
+)
 
 type RemoteStore struct {
 	addresses  []string
@@ -122,6 +125,9 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 		case http.StatusNotFound:
 			return nil, kv.ErrNotFound
 		case http.StatusBadRequest:
+			if strings.Contains(string(responseBody), errBadFeedRequest.Error()) {
+				return nil, errBadFeedRequest
+			}
 			if strings.Contains(string(responseBody), ErrCrossShard.Error()) {
 				return nil, ErrCrossShard
 			}
@@ -130,6 +136,9 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 			}
 			return nil, kv.ErrEmptyKey
 		case http.StatusGone:
+			if strings.Contains(string(responseBody), ErrFeedTrimmed.Error()) {
+				return nil, ErrFeedTrimmed
+			}
 			return nil, ErrSnapshotTooOld
 		case http.StatusMisdirectedRequest:
 			lastErr = ErrNotLeader
@@ -147,5 +156,5 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 			return nil, fmt.Errorf("kvraft: %s %s: %d %s", method, address, response.StatusCode, strings.TrimSpace(string(responseBody)))
 		}
 	}
-	return nil, fmt.Errorf("kvraft: no leader answered within %v: %w", store.retryFor, lastErr)
+	return nil, fmt.Errorf("%w within %v: %w", ErrNoLeader, store.retryFor, lastErr)
 }

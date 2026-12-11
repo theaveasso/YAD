@@ -98,7 +98,7 @@ func (router *router) rememberLeader(gid int, address string) {
 }
 
 func (router *router) route(ctx context.Context, forward forwarder, command Command) answer {
-	shard := shardctrl.ShardOf(command.Key)
+	shard := commandShard(command)
 	routeCtx, cancel := context.WithTimeout(ctx, routeTimeout)
 	defer cancel()
 	last := answer{status: 503, text: "no group answered for this key in time", outcome: "timeout"}

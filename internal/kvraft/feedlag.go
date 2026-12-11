@@ -39,6 +39,14 @@ func (lags *consumerLags) record(consumer string, shard int, lag uint64) {
 	lags.lags[consumerShard{consumer, shard}] = consumerLag{lag: lag, seen: time.Now()}
 }
 
+func (server *Server) writeFeedMetrics(writer io.Writer, groupLabel string) {
+	metrics.WriteCounterHeader(writer, "yad_cdc_events_sent_total", "Change events this node read from its feed and sent to consumers.")
+	metrics.WriteSample(writer, "yad_cdc_events_sent_total", groupLabel, float64(server.eventsSent.Load()))
+	metrics.WriteCounterHeader(writer, "yad_cdc_feed_trimmed_total", "Change-feed reads refused because the position was already trimmed (the consumer must resync).")
+	metrics.WriteSample(writer, "yad_cdc_feed_trimmed_total", groupLabel, float64(server.feedTrimmedAnswers.Load()))
+	server.consumers.writePrometheus(writer, groupLabel)
+}
+
 func (lags *consumerLags) writePrometheus(writer io.Writer, groupLabel string) {
 	lags.mu.Lock()
 	defer lags.mu.Unlock()
