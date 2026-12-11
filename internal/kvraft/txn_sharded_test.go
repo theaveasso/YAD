@@ -92,3 +92,52 @@ func (cluster *shardedCluster) waitSettledWhere(wanted func(shardctrl.Config) bo
 	cluster.t.Fatal("the groups did not settle on the wanted config within 10 s")
 	return shardctrl.Config{}
 }
+
+func rangedTransactionAcrossAMove(t *testing.T, options ServerOptions) (CommitOutcome, error) {
+	t.Helper()
+	cluster := newShardedCluster(t, options)
+	first := cluster.addGroup(1)
+	second := cluster.addGroup(2)
+	config := cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
+	shard := shardctrl.ShardOf([]byte("{room}"))
+	newOwner := 1
+	if config.Shards[shard] == 1 {
+		newOwner = 2
+	}
+	store := NewRemoteStore(append(append([]string{}, first.addresses...), second.addresses...))
+	store.retryFor = 2 * time.Second
+	defer store.Close()
+	txn, err := store.Begin([]byte("{room}x"), IsolationSerializable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pairs, err := txn.ScanPrefix([]byte("{room}booking/"), 0); err != nil || len(pairs) != 0 {
+		t.Fatalf("scan at the old owner = %v, %v; want empty", pairs, err)
+	}
+	if err := store.Put([]byte("{room}booking/other"), []byte("inserted before the move")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cluster.controller.Move(ctx, shard, newOwner); err != nil {
+		t.Fatal(err)
+	}
+	cluster.waitSettledWhere(func(config shardctrl.Config) bool { return config.Shards[shard] == newOwner })
+	txn.Put([]byte("{room}booking/mine"), []byte("from the transaction"))
+	return txn.Commit()
+}
+
+func TestRangedTransactionSpansAShardMove(t *testing.T) {
+	outcome, err := rangedTransactionAcrossAMove(t, ServerOptions{})
+	if err != nil || outcome.Committed || outcome.Reason != AbortReadRangeConflict {
+		t.Fatalf("commit at the new owner = %+v, %v; want %s", outcome, err, AbortReadRangeConflict)
+	}
+}
+
+func TestRangedCommitFailsClosedWithoutTheMovedFeed(t *testing.T) {
+	outcome, err := rangedTransactionAcrossAMove(t, ServerOptions{dropMovedFeed: true})
+	if err == nil && outcome.Committed {
+		t.Fatal("with the moved feed dropped, the phantom committed")
+	}
+	t.Logf("refused, as it should be: %+v, %v", outcome, err)
+}

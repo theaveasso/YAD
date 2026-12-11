@@ -31,6 +31,8 @@ const usage = `commands:
   begin <key> [serializable]
                         start a transaction in <key>'s shard (--engine remote);
                         get/put/del then work inside it until commit or abort
+  scan <prefix> [limit] inside a transaction: the keys under a {tag} prefix at its
+                        snapshot (serializable: a later insert there aborts the commit)
   commit | abort        finish the open transaction
   stats                 latency percentiles per command
   help                  show this

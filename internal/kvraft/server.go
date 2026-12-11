@@ -49,6 +49,8 @@ type ServerOptions struct {
 	ChangeRetention time.Duration
 	// DefaultRead is the read path of a GET that names none: log, readindex (default), lease or follower.
 	DefaultRead string
+	// MinIsolation serializable refuses snapshot-isolation commits, so every committed history is serializable; empty or snapshot allows both.
+	MinIsolation Isolation
 
 	unsafeLocalReads       bool
 	dropMovedDuplicates    bool
@@ -180,6 +182,9 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationCommit {
 		if err := checkSingleShard(command); err != nil {
 			return nil, err
+		}
+		if server.options.MinIsolation == IsolationSerializable && command.Isolation != IsolationSerializable {
+			return nil, ErrIsolationTooWeak
 		}
 	}
 	if !validReadMode(command.Read) {

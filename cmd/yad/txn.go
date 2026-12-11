@@ -2,6 +2,10 @@ package main
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/theaveasso/YAD/internal/kv"
 
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
@@ -10,6 +14,7 @@ type shellTxn interface {
 	Get(key []byte) ([]byte, error)
 	Put(key, value []byte) error
 	Delete(key []byte) error
+	ScanPrefix(prefix []byte, limit int) ([]kv.KV, error)
 	Commit() (kvraft.CommitOutcome, error)
 	Snapshot() kvraft.BeginResult
 }
@@ -31,7 +36,7 @@ func (session *txnSession) handles(command string) bool {
 	switch command {
 	case "begin", "commit", "abort":
 		return true
-	case "get", "put", "del":
+	case "get", "put", "del", "scan":
 		return session.open != nil
 	}
 	return false
@@ -76,6 +81,22 @@ func (session *txnSession) run(command string, args []string) (string, error) {
 		return "buffered", session.open.Put([]byte(args[0]), []byte(args[1]))
 	case command == "del" && len(args) == 1:
 		return "buffered", session.open.Delete([]byte(args[0]))
+	case command == "scan" && (len(args) == 1 || len(args) == 2):
+		limit := 0
+		if len(args) == 2 {
+			parsed, err := strconv.Atoi(args[1])
+			if err != nil {
+				return "", errUsage
+			}
+			limit = parsed
+		}
+		pairs, err := session.open.ScanPrefix([]byte(args[0]), limit)
+		var lines strings.Builder
+		for _, pair := range pairs {
+			fmt.Fprintf(&lines, "%s = %s\n", pair.Key, pair.Value)
+		}
+		fmt.Fprintf(&lines, "%d keys", len(pairs))
+		return lines.String(), err
 	}
 	return "", errUsage
 }

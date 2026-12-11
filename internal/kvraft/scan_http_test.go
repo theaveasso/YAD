@@ -1,0 +1,126 @@
+package kvraft
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/theaveasso/YAD/internal/kv"
+)
+
+func scannedKeys(pairs []kv.KV) string {
+	keys := []string{}
+	for _, pair := range pairs {
+		keys = append(keys, strings.TrimPrefix(string(pair.Key), "{room}")+"="+string(pair.Value))
+	}
+	return strings.Join(keys, " ")
+}
+
+func TestScanSeesItsOwnWrites(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.followerID())
+	for _, key := range []string{"a", "b", "c"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, err := store.Begin([]byte("{room}x"), IsolationSerializable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txn.Put([]byte("{room}slot/b"), []byte("mine"))
+	txn.Delete([]byte("{room}slot/c"))
+	txn.Put([]byte("{room}slot/d"), []byte("new"))
+	txn.Put([]byte("{room}slots"), []byte("outside the prefix"))
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=mine slot/d=new" {
+		t.Fatalf("scan = %q", got)
+	}
+	if len(txn.ranges) != 1 || string(txn.ranges[0].Start) != "{room}slot/" || string(txn.ranges[0].End) != "{room}slot0" {
+		t.Fatalf("recorded ranges %q, want the whole prefix", txn.ranges)
+	}
+	if _, err := txn.ScanPrefix([]byte("slot/"), 0); !errors.Is(err, ErrBadRange) {
+		t.Fatalf("untagged scan: %v, want ErrBadRange", err)
+	}
+	if _, err := txn.ScanPrefix([]byte("{elsewhere}"), 0); !errors.Is(err, ErrCrossShard) {
+		t.Fatalf("scan of another shard: %v, want ErrCrossShard", err)
+	}
+}
+
+func TestTruncatedScanCoversOnlyWhatItReturned(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	store := remoteStoreFor(cluster, cluster.leader())
+	for _, key := range []string{"a", "b", "c", "d"} {
+		store.Put([]byte("{room}slot/"+key), []byte("stored"))
+	}
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=stored" {
+		t.Fatalf("scan = %q", got)
+	}
+	if len(txn.ranges) != 1 || string(txn.ranges[0].End) != "{room}slot/b\x00" {
+		t.Fatalf("recorded ranges %q, want [slot/, slot/b\\x00)", txn.ranges)
+	}
+	store.Put([]byte("{room}slot/c"), []byte("changed past the scanned part"))
+	txn.Put([]byte("{room}decision"), []byte("x"))
+	if outcome, err := txn.Commit(); err != nil || !outcome.Committed {
+		t.Fatalf("commit = %+v, %v; a write past the truncated scan is not a conflict", outcome, err)
+	}
+
+	own, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	own.Put([]byte("{room}slot/0"), []byte("mine"))
+	pairs, _ = own.ScanPrefix([]byte("{room}slot/"), 2)
+	if got := scannedKeys(pairs); got != "slot/0=mine slot/a=stored" {
+		t.Fatalf("scan with an own write = %q", got)
+	}
+	if string(own.ranges[0].End) != "{room}slot/a\x00" {
+		t.Fatalf("covered end %q, want slot/a\\x00", own.ranges[0].End)
+	}
+	store.Put([]byte("{room}slot/a"), []byte("changed inside the scanned part"))
+	own.Put([]byte("{room}decision"), []byte("y"))
+	if outcome, _ := own.Commit(); outcome.Reason != AbortReadRangeConflict {
+		t.Fatalf("commit = %+v, want %s", outcome, AbortReadRangeConflict)
+	}
+}
+
+func TestScanThroughAFollower(t *testing.T) {
+	cluster := newHTTPCluster(t)
+	followerID := cluster.followerID()
+	store := remoteStoreFor(cluster, followerID)
+	store.ReadMode = ReadFollower
+	store.Put([]byte("{room}slot/a"), []byte("1"))
+	txn, _ := store.Begin([]byte("{room}x"), IsolationSnapshot)
+	pairs, err := txn.ScanPrefix([]byte("{room}slot/"), 0)
+	if err != nil || scannedKeys(pairs) != "slot/a=1" {
+		t.Fatalf("follower scan = %q, %v", scannedKeys(pairs), err)
+	}
+	if served := cluster.servers[followerID].reads.count(OperationTxnScan, pathFollower); served != 1 {
+		t.Fatalf("the follower served %d scans itself, want 1", served)
+	}
+}
+
+func TestMinIsolationRefusesSnapshotCommits(t *testing.T) {
+	cluster := newHTTPClusterWith(t, ServerOptions{MinIsolation: IsolationSerializable})
+	store := remoteStoreFor(cluster, cluster.followerID())
+	if err := store.Put([]byte("{room}plain"), []byte("a blind write is serializable")); err != nil {
+		t.Fatalf("plain put: %v", err)
+	}
+	weak, _ := store.Begin([]byte("{room}x"), IsolationSnapshot)
+	weak.Put([]byte("{room}x"), []byte("1"))
+	if _, err := weak.Commit(); !errors.Is(err, ErrIsolationTooWeak) {
+		t.Fatalf("snapshot commit: %v, want ErrIsolationTooWeak", err)
+	}
+	strong, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	strong.Put([]byte("{room}x"), []byte("2"))
+	if outcome, err := strong.Commit(); err != nil || !outcome.Committed {
+		t.Fatalf("serializable commit = %+v, %v", outcome, err)
+	}
+	if _, err := cluster.servers[cluster.leader()].Execute(t.Context(), Command{Operation: OperationCommit, Shard: 0, Snapshot: 0, ClientID: 3, Sequence: 1,
+		Writes: []TxnWrite{{Key: keyInShard(0), Value: []byte("x")}}}); !errors.Is(err, ErrIsolationTooWeak) {
+		t.Fatalf("in-process snapshot commit: %v, want ErrIsolationTooWeak", err)
+	}
+}

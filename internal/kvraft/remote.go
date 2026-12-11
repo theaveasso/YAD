@@ -153,6 +153,12 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 			if strings.Contains(string(responseBody), ErrCrossShard.Error()) {
 				return nil, ErrCrossShard
 			}
+			if strings.Contains(string(responseBody), ErrBadRange.Error()) {
+				return nil, ErrBadRange
+			}
+			if strings.Contains(string(responseBody), ErrIsolationTooWeak.Error()) {
+				return nil, ErrIsolationTooWeak
+			}
 			if strings.Contains(string(responseBody), ErrBadCommit.Error()) {
 				return nil, ErrBadCommit
 			}

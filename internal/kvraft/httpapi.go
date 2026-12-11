@@ -58,7 +58,7 @@ func errorAnswer(err error) answer {
 	switch {
 	case errors.Is(err, kv.ErrNotFound):
 		return answer{status: http.StatusNotFound, text: err.Error(), outcome: "not_found"}
-	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, ErrBadRange), errors.Is(err, errBadFeedRequest), errors.Is(err, errBadReadMode):
+	case errors.Is(err, kv.ErrEmptyKey), errors.Is(err, ErrCrossShard), errors.Is(err, ErrBadCommit), errors.Is(err, ErrBadRange), errors.Is(err, ErrIsolationTooWeak), errors.Is(err, errBadFeedRequest), errors.Is(err, errBadReadMode):
 		return answer{status: http.StatusBadRequest, text: err.Error(), outcome: "bad_request"}
 	case errors.Is(err, ErrSnapshotTooOld):
 		return answer{status: http.StatusGone, text: err.Error(), outcome: "snapshot_too_old"}

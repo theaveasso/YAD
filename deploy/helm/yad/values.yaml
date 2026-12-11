@@ -18,6 +18,7 @@ maxRaftState: 262144
 leaseReads: true
 maxClockDrift: 50ms
 defaultRead: readindex
+minIsolation: snapshot
 
 internalToken: ""
 

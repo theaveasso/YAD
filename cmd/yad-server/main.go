@@ -39,6 +39,7 @@ type nodeSettings struct {
 	leaseReads   bool
 	clockDrift   time.Duration
 	defaultRead  string
+	minIsolation string
 	archive      archiveSettings
 }
 
@@ -56,6 +57,7 @@ func main() {
 	flag.StringVar(&settings.controller, "controller", "", "HTTP addresses of the shard controller replicas, comma separated; empty = one group owns every shard")
 	flag.BoolVar(&settings.leaseReads, "lease-reads", true, "allow read=lease: the leader answers alone while it holds a lease from its heartbeats (false: lease reads use ReadIndex)")
 	flag.DurationVar(&settings.clockDrift, "max-clock-drift", 50*time.Millisecond, "how much longer the leader's lease may last in real time than a follower's 150ms election timeout: the danger is a leader clock that runs SLOWER than a follower's, or stops (VM suspend); the lease is 150ms minus this")
+	flag.StringVar(&settings.minIsolation, "min-isolation", "snapshot", "weakest transaction isolation a commit may ask for: snapshot (both levels) | serializable (snapshot-isolation commits are refused, so every committed history is serializable)")
 	flag.StringVar(&settings.defaultRead, "default-read", "readindex", "read path of a GET without read=: log | readindex | lease | follower")
 	archive := &settings.archive
 	flag.StringVar(&archive.endpoint, "s3-endpoint", "", "S3 endpoint for snapshots, e.g. http://floci:4566 (default: AWS for --s3-region)")
@@ -154,6 +156,9 @@ func run(settings nodeSettings) error {
 	if !slices.Contains([]string{kvraft.ReadLog, kvraft.ReadIndexed, kvraft.ReadLease, kvraft.ReadFollower}, settings.defaultRead) {
 		return fmt.Errorf("--default-read %q: want log, readindex, lease or follower", settings.defaultRead)
 	}
+	if settings.minIsolation != string(kvraft.IsolationSnapshot) && settings.minIsolation != string(kvraft.IsolationSerializable) {
+		return fmt.Errorf("--min-isolation %q: want snapshot or serializable", settings.minIsolation)
+	}
 	id, dataDir, maxRaftState := settings.id, settings.dataDir, settings.maxRaftState
 	archive, err := newArchive(settings.archive, groupPrefix(settings.group), os.Getenv)
 	if err != nil {
@@ -183,7 +188,7 @@ func run(settings nodeSettings) error {
 			return fmt.Errorf("the Raft snapshot in %s can't be used: %w", dataDir, err)
 		}
 	}
-	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group, DefaultRead: settings.defaultRead}
+	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group, DefaultRead: settings.defaultRead, MinIsolation: kvraft.Isolation(settings.minIsolation)}
 	if settings.controller != "" {
 		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")
 		if options.InternalToken == "" {

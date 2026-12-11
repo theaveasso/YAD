@@ -42,6 +42,11 @@ func (txn *fakeTxn) Delete(key []byte) error {
 	return txn.Put(key, nil)
 }
 
+func (txn *fakeTxn) ScanPrefix(prefix []byte, limit int) ([]kv.KV, error) {
+	keyRange := kvraft.PrefixRange(prefix)
+	return txn.store.Store.Scan(keyRange.Start, keyRange.End)
+}
+
 func (txn *fakeTxn) Commit() (kvraft.CommitOutcome, error) {
 	for key, value := range txn.writes {
 		txn.store.Store.Put([]byte(key), value)
@@ -55,7 +60,9 @@ func (txn *fakeTxn) Snapshot() kvraft.BeginResult {
 
 func TestShellTransaction(t *testing.T) {
 	store := &fakeTxnStore{Store: memstore.New()}
-	script := "begin {ward}alice serializable\nput {ward}alice off\nget {ward}alice\nget {ward}nobody\ncommit\nget {ward}alice\nbegin {ward}bob\nput {ward}bob off\nabort\nget {ward}bob\ncommit\nexit\n"
+	store.Store.Put([]byte("{ward}slot/1"), []byte("taken"))
+	store.Store.Put([]byte("{ward}slot/2"), []byte("free"))
+	script := "begin {ward}alice serializable\nput {ward}alice off\nget {ward}alice\nget {ward}nobody\nscan {ward}slot/\nscan {ward}none/\nscan\ncommit\nget {ward}alice\nbegin {ward}bob\nput {ward}bob off\nabort\nget {ward}bob\ncommit\nexit\n"
 	var output bytes.Buffer
 	runShellWith(store, store.begin, strings.NewReader(script), &output)
 	text := output.String()
@@ -64,6 +71,9 @@ func TestShellTransaction(t *testing.T) {
 		"buffered",
 		"off",
 		kv.ErrNotFound.Error(),
+		"{ward}slot/1 = taken\n{ward}slot/2 = free\n2 keys",
+		"0 keys",
+		"scan <prefix> [limit]",
 		"COMMITTED at 7",
 		"ABORTED by you",
 		"no transaction is open",
