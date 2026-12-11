@@ -36,6 +36,7 @@ type shardedCluster struct {
 	controllerAddresses []string
 	controller          *shardctrl.Client
 	options             ServerOptions
+	unreliable          bool
 
 	mu     sync.Mutex
 	groups map[int]*shardedGroup
@@ -128,7 +129,11 @@ func (cluster *shardedCluster) addGroup(gid int) *shardedGroup {
 func (cluster *shardedCluster) start(group *shardedGroup, id int) {
 	peers := []int{0, 1, 2}
 	applyCh := make(chan raft.ApplyMsg)
-	node, err := raft.NewNode(raft.DefaultConfig(id, peers), group.network.TransportFor(id), group.persisters[id], applyCh)
+	transport := group.network.TransportFor(id)
+	if cluster.unreliable {
+		transport = raft.NewFaultyTransport(transport, raft.Unreliable, rand.Uint64())
+	}
+	node, err := raft.NewNode(raft.DefaultConfig(id, peers), transport, group.persisters[id], applyCh)
 	if err != nil {
 		cluster.t.Fatal(err)
 	}

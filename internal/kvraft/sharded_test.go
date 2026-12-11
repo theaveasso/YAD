@@ -143,6 +143,7 @@ func runShardedWorkload(t *testing.T, cluster *shardedCluster, addresses []strin
 
 func TestShardedLinearizableUnderMigration(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 4000})
+	cluster.unreliable = true
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
 	step := nemesisDuration() / 6
@@ -179,7 +180,7 @@ func TestShardedLinearizableUnderMigration(t *testing.T) {
 		}
 		changes = append(changes, "move shard 0 to group 2")
 	})
-	config := cluster.waitSettled(20 * time.Second)
+	config := cluster.waitSettled(40 * time.Second)
 	result := linearizability.Check(linearizability.KVModel, history, 20*time.Second)
 	t.Logf("%d operations, changes %v, %d nemesis events, final config %d %v, result %v", len(history), changes, len(events), config.Num, config.Shards, result)
 	if len(changes) < 3 {
@@ -202,10 +203,13 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 	written := writeShardedKeys(t, store, 80)
 
 	second := cluster.addGroup(2)
-	kills := 0
+	kills, killsMidMove := 0, 0
 	for round := range 8 {
 		group := []*shardedGroup{first, second}[round%2]
 		if leader := group.leader(); leader >= 0 {
+			if _, settled := cluster.settledAt(); !settled {
+				killsMidMove++
+			}
 			cluster.crash(group, leader)
 			time.Sleep(300 * time.Millisecond)
 			cluster.restart(group, leader)
@@ -214,9 +218,9 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	config := cluster.waitSettled(20 * time.Second)
-	t.Logf("%d leader kills during the move; settled at config %d", kills, config.Num)
-	if kills < 4 {
-		t.Fatalf("only %d leaders killed", kills)
+	t.Logf("%d leader kills, %d before the groups had settled; settled at config %d", kills, killsMidMove, config.Num)
+	if kills < 4 || killsMidMove < 1 {
+		t.Fatalf("%d leaders killed, %d during the move; want at least 4 and 1", kills, killsMidMove)
 	}
 	expectShardedKeys(t, store, written)
 	waitForNoKeys(t, first, shardsOf(config, 2))
