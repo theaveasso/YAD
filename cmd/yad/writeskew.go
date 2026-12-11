@@ -32,18 +32,32 @@ func beginWith(store *kvraft.RemoteStore) txnworkload.BeginWith {
 }
 
 func runWriteSkewDemo(begin txnworkload.BeginWith, output io.Writer) error {
-	tag := "ward-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	return runAtBothLevels("ward", output, func(tag string, serializable bool) ([]string, error) {
+		result, err := txnworkload.RunWriteSkew(begin, tag, serializable)
+		return result.Steps, err
+	})
+}
+
+func runPhantomDemo(begin txnworkload.BeginWith, output io.Writer) error {
+	return runAtBothLevels("rooms", output, func(tag string, serializable bool) ([]string, error) {
+		result, err := txnworkload.RunPhantom(begin, tag, serializable)
+		return result.Steps, err
+	})
+}
+
+func runAtBothLevels(tagPrefix string, output io.Writer, run func(tag string, serializable bool) ([]string, error)) error {
+	tag := tagPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	for _, serializable := range []bool{false, true} {
 		name := "snapshot isolation"
 		if serializable {
 			name = "serializable"
 		}
 		fmt.Fprintf(output, "== %s ==\n", name)
-		result, err := txnworkload.RunWriteSkew(begin, tag+"-"+strconv.FormatBool(serializable), serializable)
+		steps, err := run(tag+"-"+strconv.FormatBool(serializable), serializable)
 		if err != nil {
 			return err
 		}
-		for _, step := range result.Steps {
+		for _, step := range steps {
 			fmt.Fprintln(output, "  "+step)
 		}
 	}

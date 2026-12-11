@@ -42,7 +42,7 @@ func main() {
 	engineName := flag.String("engine", "mem", "storage engine: mem | naive | lsm | remote")
 	dataDir := flag.String("dir", "./data", "data directory for persistent engines")
 	addresses := flag.String("addrs", "127.0.0.1:8000,127.0.0.1:8001,127.0.0.1:8002", "cluster HTTP addresses for --engine remote")
-	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | cdc | reads")
+	demo := flag.String("demo", "", "run a demo against --engine remote and exit: write-skew | phantom | cdc | reads")
 	readMode := flag.String("read", "", "with --engine remote: how GETs are served: log | readindex | lease | follower (default: the server's, readindex)")
 	watch := flag.String("watch", "", "with --engine remote: print the change feed of shards (all, or e.g. 3,5) until Ctrl-C")
 	from := flag.String("from", "now", "with --watch: start at now, snapshot (print the keys first), or after a position")
@@ -74,6 +74,9 @@ func main() {
 	case "write-skew":
 		exitOn(runWriteSkewDemo(beginWith(remote), os.Stdout))
 		return
+	case "phantom":
+		exitOn(runPhantomDemo(beginWith(remote), os.Stdout))
+		return
 	case "cdc":
 		exitOn(runCDCDemo(remote, os.Stdout))
 		return
@@ -85,7 +88,7 @@ func main() {
 		}, 300, os.Stdout))
 		return
 	default:
-		fmt.Fprintln(os.Stderr, "yad: --demo wants write-skew, cdc or reads")
+		fmt.Fprintln(os.Stderr, "yad: --demo wants write-skew, phantom, cdc or reads")
 		os.Exit(2)
 	}
 	fmt.Printf("yad (%s engine). Type 'help' for commands.\n", *engineName)

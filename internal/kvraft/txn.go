@@ -27,13 +27,13 @@ const (
 )
 
 var (
-	ErrCrossShard     = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
-	ErrBadCommit      = errors.New("kvraft: a commit needs a valid shard, at least one write, isolation snapshot or serializable, and a client ID")
-	ErrSnapshotAhead  = errors.New("kvraft: this node has not applied that snapshot yet")
-	ErrSnapshotTooOld = errors.New("kvraft: snapshot too old, its versions were vacuumed")
+	ErrCrossShard       = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
+	ErrBadCommit        = errors.New("kvraft: a commit needs a valid shard, at least one write, isolation snapshot or serializable, and a client ID")
+	ErrSnapshotAhead    = errors.New("kvraft: this node has not applied that snapshot yet")
+	ErrSnapshotTooOld   = errors.New("kvraft: snapshot too old, its versions were vacuumed")
 	ErrIsolationTooWeak = errors.New("kvraft: this cluster only accepts serializable commits (--min-isolation serializable)")
-	ErrBadRange       = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
-	errStaleRequest   = errors.New("kvraft: a newer request from this client was already applied")
+	ErrBadRange         = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
+	errStaleRequest     = errors.New("kvraft: a newer request from this client was already applied")
 )
 
 // TxnWrite is one buffered write of a transaction; Delete writes a tombstone.

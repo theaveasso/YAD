@@ -17,6 +17,7 @@ import (
 type Txn interface {
 	Get(key []byte) ([]byte, error)
 	Put(key, value []byte) error
+	ScanPrefix(prefix []byte, limit int) ([]kv.KV, error)
 	Finish() (committed bool, abortReason string, err error)
 }
 

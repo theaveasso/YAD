@@ -107,6 +107,23 @@ func (txn *skewTxn) Finish() (bool, string, error) {
 	return outcome.Committed, outcome.Reason, err
 }
 
+func TestPhantomDemoPrintsBothLevels(t *testing.T) {
+	store := &fakeTxnStore{Store: memstore.New()}
+	begin := func(key []byte, serializable bool) (txnworkload.Txn, error) {
+		return &skewTxn{fakeTxn: fakeTxn{store: store, writes: map[string][]byte{}}}, nil
+	}
+	var output bytes.Buffer
+	if err := runPhantomDemo(begin, &output); err != nil {
+		t.Fatal(err)
+	}
+	text := output.String()
+	for _, want := range []string{"== snapshot isolation ==", "== serializable ==", "alice: begin, finds 0 bookings", "PHANTOM"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("demo output missing %q\n%s", want, text)
+		}
+	}
+}
+
 func TestWriteSkewDemoPrintsBothLevels(t *testing.T) {
 	store := &fakeTxnStore{Store: memstore.New()}
 	begin := func(key []byte, serializable bool) (txnworkload.Txn, error) {
