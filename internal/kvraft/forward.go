@@ -2,47 +2,85 @@ package kvraft
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
+	"strconv"
 	"time"
 )
 
 const (
 	LeaderHeader    = "X-Leader-HTTP"
 	ForwardedHeader = "X-YAD-Forwarded"
+	ConfigHeader    = "X-YAD-Config"
 )
 
 const statusClientClosedRequest = 499
 
 var forwardClient = &http.Client{Timeout: 5 * time.Second}
 
-func forwardToLeader(response http.ResponseWriter, request *http.Request, body []byte, leaderAddress string) (outcome string, handled bool) {
-	if request.Header.Get(ForwardedHeader) != "" {
-		return "", false
-	}
+type answer struct {
+	status      int
+	body        []byte
+	text        string
+	leaderHint  string
+	configNum   string
+	outcome     string
+	unreachable bool
+}
 
-	forwarded, err := http.NewRequestWithContext(request.Context(), request.Method, "http://"+leaderAddress+request.URL.RequestURI(), bytes.NewReader(body))
-	if err != nil {
-		return "", false
-	}
-	forwarded.Header.Set(ClientIDHeader, request.Header.Get(ClientIDHeader))
-	forwarded.Header.Set(SequenceHeader, request.Header.Get(SequenceHeader))
-	forwarded.Header.Set(ForwardedHeader, "1")
+type forwarder func(ctx context.Context, address string) answer
 
-	answer, err := forwardClient.Do(forwarded)
-	if err != nil {
-		if request.Context().Err() != nil {
-			http.Error(response, err.Error(), statusClientClosedRequest)
-			return "cancelled", true
+func cancelledAnswer(err error) answer {
+	return answer{status: statusClientClosedRequest, text: err.Error(), outcome: "cancelled"}
+}
+
+func forwarderFor(request *http.Request, body []byte) forwarder {
+	return func(ctx context.Context, address string) answer {
+		forwarded, err := http.NewRequestWithContext(ctx, request.Method, "http://"+address+request.URL.RequestURI(), bytes.NewReader(body))
+		if err != nil {
+			return answer{status: http.StatusInternalServerError, text: err.Error(), outcome: "error"}
 		}
-		http.Error(response, err.Error(), http.StatusServiceUnavailable)
-		return "forward_failed", true
-	}
-	defer answer.Body.Close()
+		forwarded.Header.Set(ClientIDHeader, request.Header.Get(ClientIDHeader))
+		forwarded.Header.Set(SequenceHeader, request.Header.Get(SequenceHeader))
+		forwarded.Header.Set(ForwardedHeader, "1")
 
-	response.WriteHeader(answer.StatusCode)
-	io.Copy(response, answer.Body)
-	return outcomeForStatus(answer.StatusCode), true
+		response, err := forwardClient.Do(forwarded)
+		if err != nil {
+			if ctx.Err() != nil {
+				return cancelledAnswer(err)
+			}
+			var networkError *net.OpError
+			unreachable := errors.As(err, &networkError) && networkError.Op == "dial"
+			return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "forward_failed", unreachable: unreachable}
+		}
+		defer response.Body.Close()
+		responseBody, _ := io.ReadAll(response.Body)
+		return answer{
+			status:     response.StatusCode,
+			body:       responseBody,
+			leaderHint: response.Header.Get(LeaderHeader),
+			configNum:  response.Header.Get(ConfigHeader),
+			outcome:    outcomeForStatus(response.StatusCode),
+		}
+	}
+}
+
+func writeAnswer(response http.ResponseWriter, result answer) {
+	if result.leaderHint != "" {
+		response.Header().Set(LeaderHeader, result.leaderHint)
+	}
+	if result.configNum != "" {
+		response.Header().Set(ConfigHeader, result.configNum)
+	}
+	if result.text != "" {
+		http.Error(response, result.text, result.status)
+		return
+	}
+	response.WriteHeader(result.status)
+	response.Write(result.body)
 }
 
 func outcomeForStatus(status int) string {
@@ -55,11 +93,43 @@ func outcomeForStatus(status int) string {
 		return "bad_request"
 	case http.StatusMisdirectedRequest:
 		return "not_leader"
+	case http.StatusConflict:
+		return "wrong_group"
 	case http.StatusServiceUnavailable:
 		return "timeout"
 	case statusClientClosedRequest:
 		return "cancelled"
 	default:
 		return "error"
+	}
+}
+
+func (server *Server) configNumber() int {
+	server.stateMu.RLock()
+	defer server.stateMu.RUnlock()
+	return server.state.Current.Num
+}
+
+func (server *Server) executeLocally(ctx context.Context, command Command, selfID int, peerHTTP map[int]string) answer {
+	value, err := server.Execute(ctx, command)
+	switch {
+	case err == nil && command.Operation == OperationGet:
+		return answer{status: http.StatusOK, body: value, outcome: "ok"}
+	case err == nil:
+		return answer{status: http.StatusNoContent, outcome: "ok"}
+	case errors.Is(err, ErrNotLeader):
+		result := answer{status: http.StatusMisdirectedRequest, text: err.Error(), outcome: "not_leader"}
+		if leaderID := server.node.LeaderID(); leaderID != selfID {
+			result.leaderHint = peerHTTP[leaderID]
+		}
+		return result
+	case errors.Is(err, ErrWrongGroup):
+		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.configNumber()), outcome: "wrong_group"}
+	case errors.Is(err, ErrTimeout):
+		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "timeout"}
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return cancelledAnswer(err)
+	default:
+		return errorAnswer(err)
 	}
 }

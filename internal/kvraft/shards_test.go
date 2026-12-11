@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/kv"
@@ -28,7 +29,7 @@ func splitConfig(num int, firstHalf, secondHalf int) shardctrl.Config {
 
 func keyInShard(shard int) []byte {
 	for index := 0; ; index++ {
-		key := []byte{'k', byte(index), byte(index >> 8)}
+		key := []byte("shard-key-" + strconv.Itoa(index))
 		if shardctrl.ShardOf(key) == shard {
 			return key
 		}

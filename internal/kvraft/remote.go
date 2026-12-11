@@ -127,7 +127,7 @@ func (store *RemoteStore) do(method string, key, body []byte) ([]byte, error) {
 				store.switchTo(store.nextAfter(address))
 				time.Sleep(50 * time.Millisecond)
 			}
-		case http.StatusServiceUnavailable:
+		case http.StatusServiceUnavailable, http.StatusConflict:
 			lastErr = ErrTimeout
 			store.switchTo(store.nextAfter(address))
 			time.Sleep(50 * time.Millisecond)

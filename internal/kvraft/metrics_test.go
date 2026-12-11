@@ -21,10 +21,10 @@ func TestMetricsEndpoint(t *testing.T) {
 		t.Fatalf("GET /metrics: %d", status)
 	}
 	for _, want := range []string{
-		"yad_raft_is_leader 1\n",
-		"\nyad_raft_term ",
-		`yad_requests_total{operation="put",outcome="ok"} 1` + "\n",
-		`yad_request_duration_seconds_count{operation="get"} 1` + "\n",
+		`yad_raft_is_leader{group="1"} 1` + "\n",
+		"\nyad_raft_term{group=\"1\"} ",
+		`yad_requests_total{group="1",operation="put",outcome="ok"} 1` + "\n",
+		`yad_request_duration_seconds_count{group="1",operation="get"} 1` + "\n",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics is missing %q; got:\n%s", want, body)
@@ -57,12 +57,12 @@ func TestForwardedRequestIsCountedOnceByTheNodeTheClientCalled(t *testing.T) {
 	}
 
 	expectMetricLines(t, "follower", metricsOf(t, cluster.handlers[followerID]),
-		`yad_requests_total{operation="put",outcome="ok"} 1`,
-		`yad_request_duration_seconds_count{operation="put"} 1`,
+		`yad_requests_total{group="1",operation="put",outcome="ok"} 1`,
+		`yad_request_duration_seconds_count{group="1",operation="put"} 1`,
 	)
 	leaderMetrics := metricsOf(t, cluster.handlers[leaderID])
-	expectMetricLines(t, "leader", leaderMetrics, `yad_request_duration_seconds_count{operation="put"} 0`)
-	if strings.Contains(leaderMetrics, `yad_requests_total{operation="put"`) {
+	expectMetricLines(t, "leader", leaderMetrics, `yad_request_duration_seconds_count{group="1",operation="put"} 0`)
+	if strings.Contains(leaderMetrics, `yad_requests_total{group="1",operation="put"`) {
 		t.Errorf("the leader counted a request the follower already counted:\n%s", leaderMetrics)
 	}
 }
@@ -84,7 +84,7 @@ func TestUnreachableLeaderIsCountedAsForwardFailed(t *testing.T) {
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("PUT with the leader unreachable: %d, want 503", recorder.Code)
 	}
-	expectMetricLines(t, "follower", metricsOf(t, handler), `yad_requests_total{operation="put",outcome="forward_failed"} 1`)
+	expectMetricLines(t, "follower", metricsOf(t, handler), `yad_requests_total{group="1",operation="put",outcome="forward_failed"} 1`)
 }
 
 func TestCancelledRequestIsCountedAsCancelled(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCancelledRequestIsCountedAsCancelled(t *testing.T) {
 		cancel()
 		request := httptest.NewRequest("PUT", "/kv/color", strings.NewReader("blue")).WithContext(ctx)
 		cluster.handlers[id].ServeHTTP(httptest.NewRecorder(), request)
-		expectMetricLines(t, role, metricsOf(t, cluster.handlers[id]), `yad_requests_total{operation="put",outcome="cancelled"} 1`)
+		expectMetricLines(t, role, metricsOf(t, cluster.handlers[id]), `yad_requests_total{group="1",operation="put",outcome="cancelled"} 1`)
 	}
 }
 
@@ -115,7 +115,7 @@ func TestUnreadablePutBodyIsCounted(t *testing.T) {
 		t.Fatalf("PUT with an unreadable body: %d, want 400", recorder.Code)
 	}
 	expectMetricLines(t, "leader", metricsOf(t, handler),
-		`yad_requests_total{operation="put",outcome="bad_request"} 1`,
-		`yad_request_duration_seconds_count{operation="put"} 1`,
+		`yad_requests_total{group="1",operation="put",outcome="bad_request"} 1`,
+		`yad_request_duration_seconds_count{group="1",operation="put"} 1`,
 	)
 }

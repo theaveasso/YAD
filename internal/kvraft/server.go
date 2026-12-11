@@ -59,6 +59,9 @@ type Server struct {
 
 	mu      sync.Mutex
 	waiters map[int]chan applyResult
+
+	stopMigration chan struct{}
+	closeOnce     sync.Once
 }
 
 func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, persister raft.Persister, options ServerOptions) *Server {
@@ -70,8 +73,16 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 		state:     newStandaloneState(),
 		waiters:   map[int]chan applyResult{},
 	}
+	if server.options.Group == 0 {
+		server.options.Group = 1
+	}
 	if options.Controller != nil {
 		server.state = newGroupState()
+		if server.options.ShardTransport == nil {
+			server.options.ShardTransport = NewHTTPShardTransport()
+		}
+		server.stopMigration = make(chan struct{})
+		go server.runMigration(server.stopMigration)
 	}
 	go func() {
 		for message := range applyCh {
@@ -79,6 +90,15 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 		}
 	}()
 	return server
+}
+
+// Close stops the shard migration loop; the Raft node is stopped by its owner.
+func (server *Server) Close() {
+	server.closeOnce.Do(func() {
+		if server.stopMigration != nil {
+			close(server.stopMigration)
+		}
+	})
 }
 
 func (server *Server) IsLeader() bool {
