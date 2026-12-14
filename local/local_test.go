@@ -58,11 +58,18 @@ func TestTwoClustersRunSideBySide(t *testing.T) {
 	}
 	for range clusters {
 		if err := <-failures; err != nil {
-			t.Fatalf("Start: %v", err)
+			t.Errorf("Start: %v", err)
 		}
 	}
+	for _, cluster := range clusters {
+		if cluster != nil {
+			defer cluster.Close()
+		}
+	}
+	if t.Failed() {
+		return
+	}
 	for index, cluster := range clusters {
-		defer cluster.Close()
 		store := kvclient.NewRemoteStore(strings.Split(cluster.Addresses(), ","))
 		if err := store.Put([]byte("which"), []byte{byte('a' + index)}); err != nil {
 			t.Fatalf("cluster %d Put: %v", index, err)

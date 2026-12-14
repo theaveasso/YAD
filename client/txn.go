@@ -44,9 +44,13 @@ func Serializable() UpdateOption {
 
 // Update runs work in a transaction and commits what it wrote. When the commit loses to a concurrent transaction,
 // Update runs work again on a fresh snapshot after a random pause, up to 10 times, then returns ErrConflict.
-// When work returns an error, nothing is committed and Update returns that error without retrying.
+// When work returns an error, nothing is committed and Update returns that error without retrying,
+// except ErrSnapshotTooOld, which a fresh snapshot fixes.
 func (client *Client) Update(ctx context.Context, work func(txn *Txn) error, options ...UpdateOption) error {
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return err
+	}
 	defer client.giveBack(session)
 	backoff := firstBackoff
 	for range maxAttempts {
@@ -55,14 +59,15 @@ func (client *Client) Update(ctx context.Context, work func(txn *Txn) error, opt
 			option(txn)
 		}
 		err := work(txn)
-		if err != nil {
+		txn.done = err != nil
+		committed := false
+		if err == nil {
+			committed, err = txn.commit()
 			txn.done = true
-			return err
 		}
-		committed, err := txn.commit()
-		txn.done = true
-		if err != nil || committed {
-			return translate(err)
+		err = translate(err)
+		if committed || (err != nil && !errors.Is(err, ErrSnapshotTooOld)) {
+			return err
 		}
 		select {
 		case <-ctx.Done():

@@ -13,7 +13,7 @@ import (
 
 var testAddresses string
 
-func TestMain(m *testing.M) {
+func TestMain(suite *testing.M) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	cluster, err := local.Start(ctx, local.Options{})
 	cancel()
@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	testAddresses = cluster.Addresses()
-	code := m.Run()
+	code := suite.Run()
 	cluster.Close()
 	os.Exit(code)
 }

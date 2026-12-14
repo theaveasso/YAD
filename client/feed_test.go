@@ -170,3 +170,20 @@ func TestCancellingFollowReturnsTheContextError(t *testing.T) {
 		t.Fatal("Follow did not return within 3 s of its context ending")
 	}
 }
+
+type failingResetView struct{ mapView }
+
+func (view *failingResetView) Reset(snapshot Snapshot) error { return errBoom }
+
+func TestResetErrorStopsFollow(t *testing.T) {
+	client := dial(t)
+	_, done := followInBackground(t, client, "{resets}", FromSnapshot, &failingResetView{})
+	select {
+	case err := <-done:
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("Follow = %v, want the view's Reset error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Follow kept running after Reset failed")
+	}
+}

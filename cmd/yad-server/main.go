@@ -183,10 +183,10 @@ func run(settings nodeSettings) error {
 		dataDir = fmt.Sprintf("./data/node%d", id)
 	}
 
-	var controller []string
+	var controller *shardctrl.Client
 	var internalToken string
 	if settings.controller != "" {
-		controller = strings.Split(settings.controller, ",")
+		controller = shardctrl.NewClient(strings.Split(settings.controller, ","))
 		internalToken = os.Getenv("YAD_INTERNAL_TOKEN")
 		if internalToken == "" {
 			return errors.New("--controller is set but YAD_INTERNAL_TOKEN is empty: groups need it to move shards between them")
@@ -231,8 +231,8 @@ func run(settings nodeSettings) error {
 
 	log.Printf("node %d of group %d: raft on %s, http on %s, data in %s", id, settings.group, resolved.raftListen, resolved.httpListen, dataDir)
 	handler := node.Handler()
-	if objects != nil && len(controller) > 0 {
-		handler = withBackupAdmin(handler, newCoordinator(shardctrl.NewClient(controller), objects, internalToken), internalToken)
+	if objects != nil && controller != nil {
+		handler = withBackupAdmin(handler, newCoordinator(controller, objects, internalToken), internalToken)
 	}
 	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: handler}, id)
 }
