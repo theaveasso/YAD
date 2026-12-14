@@ -119,10 +119,10 @@ func TestSSTableFutureVersion(t *testing.T) {
 	}
 	contents, _ := os.ReadFile(path)
 	versionAt := len(contents) - sstableFooterSize + 32
-	binary.LittleEndian.PutUint16(contents[versionAt:], 2)
+	binary.LittleEndian.PutUint16(contents[versionAt:], sstableVersion+1)
 	os.WriteFile(path, contents, 0o644)
 	if _, err := OpenSSTable(path); !errors.Is(err, ErrUnsupportedVersion) {
-		t.Fatalf("OpenSSTable(version 2) = %v, want ErrUnsupportedVersion", err)
+		t.Fatalf("OpenSSTable(version %d) = %v, want ErrUnsupportedVersion", sstableVersion+1, err)
 	}
 }
 
@@ -136,10 +136,10 @@ const goldenPath = "testdata/v1.sst"
 
 func TestGenerateGolden(t *testing.T) {
 	if !*updateGolden {
-		t.Skip("run with -update to rewrite " + goldenPath)
+		t.Skip("run with -update to rewrite " + goldenV2Path)
 	}
 	os.MkdirAll("testdata", 0o755)
-	if _, err := WriteSSTable(goldenPath, newSliceIterator(goldenEntries...), len(goldenEntries)); err != nil {
+	if _, err := WriteSSTable(goldenV2Path, newSliceIterator(goldenEntries...), len(goldenEntries)); err != nil {
 		t.Fatal(err)
 	}
 }

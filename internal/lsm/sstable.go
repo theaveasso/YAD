@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,10 +20,11 @@ var (
 )
 
 const (
-	sstableVersion     uint16 = 1
-	sstableMagic              = "YADSST"
-	sstableFooterSize         = 8*4 + 2 + len(sstableMagic) // 40
-	sstableIndexStride        = 16
+	sstableVersion       uint16 = 2
+	sstableMagic                = "YADSST"
+	sstableFooterSize           = 8*4 + 2 + len(sstableMagic) // 40, the same in every version
+	sstableChecksumsSize        = 4 + 4                       // version 2: CRC32 of the index and of the bloom filter, just before the footer
+	sstableIndexStride          = 16
 )
 
 type indexEntry struct {
@@ -33,6 +35,7 @@ type indexEntry struct {
 type SSTable struct {
 	path       string
 	file       *os.File
+	version    uint16
 	dataLength int64
 	index      []indexEntry
 	bloom      *Bloom
@@ -78,7 +81,8 @@ func writeSSTableBody(file *os.File, iterator Iterator, expectedKeys int) (int, 
 		}
 		bloom.Add(entry.Key)
 
-		encoded := encodeDataEntry(entry)
+		encoded := binary.LittleEndian.AppendUint32(nil, crc32.ChecksumIEEE(encodeDataEntry(entry)))
+		encoded = append(encoded, encodeDataEntry(entry)...)
 		if _, err := writer.Write(encoded); err != nil {
 			return 0, err
 		}
@@ -100,7 +104,9 @@ func writeSSTableBody(file *os.File, iterator Iterator, expectedKeys int) (int, 
 	bloomBytes := bloom.MarshalBinary()
 	bloomOffset := indexOffset + uint64(len(indexBytes))
 
-	footer := make([]byte, 0, sstableFooterSize)
+	footer := make([]byte, 0, sstableChecksumsSize+sstableFooterSize)
+	footer = binary.LittleEndian.AppendUint32(footer, crc32.ChecksumIEEE(indexBytes))
+	footer = binary.LittleEndian.AppendUint32(footer, crc32.ChecksumIEEE(bloomBytes))
 	footer = binary.LittleEndian.AppendUint64(footer, indexOffset)
 	footer = binary.LittleEndian.AppendUint64(footer, uint64(len(indexBytes)))
 	footer = binary.LittleEndian.AppendUint64(footer, bloomOffset)
@@ -124,7 +130,56 @@ func encodeDataEntry(entry Entry) []byte {
 	return append(encoded, entry.Value...)
 }
 
-func decodeDataEntry(reader *bufio.Reader, limit int64) (Entry, error) {
+type entryReader interface {
+	io.Reader
+	io.ByteReader
+}
+
+type checksummingReader struct {
+	reader *bufio.Reader
+	crc    uint32
+	single [1]byte
+	stored [4]byte
+}
+
+func (summed *checksummingReader) ReadByte() (byte, error) {
+	read, err := summed.reader.ReadByte()
+	if err == nil {
+		summed.single[0] = read
+		summed.crc = crc32.Update(summed.crc, crc32.IEEETable, summed.single[:])
+	}
+	return read, err
+}
+
+func (summed *checksummingReader) Read(buffer []byte) (int, error) {
+	count, err := summed.reader.Read(buffer)
+	summed.crc = crc32.Update(summed.crc, crc32.IEEETable, buffer[:count])
+	return count, err
+}
+
+// decodeCheckedEntry reads a version 2 entry: a CRC32 of the entry, then the entry as version 1 wrote it.
+func decodeCheckedEntry(summed *checksummingReader, limit int64) (Entry, error) {
+	if _, err := io.ReadFull(summed.reader, summed.stored[:]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return Entry{}, fmt.Errorf("%w: an entry checksum is cut short", ErrCorruptTable)
+		}
+		return Entry{}, err
+	}
+	summed.crc = 0
+	entry, err := decodeDataEntry(summed, limit)
+	if errors.Is(err, io.EOF) {
+		return Entry{}, fmt.Errorf("%w: an entry ends after its checksum", ErrCorruptTable)
+	}
+	if err != nil {
+		return Entry{}, err
+	}
+	if summed.crc != binary.LittleEndian.Uint32(summed.stored[:]) {
+		return Entry{}, fmt.Errorf("%w: entry %q does not match its checksum", ErrCorruptTable, entry.Key)
+	}
+	return entry, nil
+}
+
+func decodeDataEntry(reader entryReader, limit int64) (Entry, error) {
 	kind, err := reader.ReadByte()
 	if err != nil {
 		return Entry{}, err
@@ -175,14 +230,28 @@ func loadSSTable(path string, file *os.File) (*SSTable, error) {
 	if string(footer[34:]) != sstableMagic {
 		return nil, ErrBadMagic
 	}
-	if version := binary.LittleEndian.Uint16(footer[32:34]); version != sstableVersion {
-		return nil, fmt.Errorf("%w: %d (this build reads %d)", ErrUnsupportedVersion, version, sstableVersion)
+	version := binary.LittleEndian.Uint16(footer[32:34])
+	if version < 1 || version > sstableVersion {
+		return nil, fmt.Errorf("%w: %d (this build reads 1 to %d)", ErrUnsupportedVersion, version, sstableVersion)
+	}
+	trailerSize := int64(sstableFooterSize)
+	var indexCRC, bloomCRC uint32
+	if version >= 2 {
+		trailerSize += sstableChecksumsSize
+		if info.Size() < trailerSize {
+			return nil, fmt.Errorf("%w: too short for a version %d footer", ErrCorruptTable, version)
+		}
+		checksums := make([]byte, sstableChecksumsSize)
+		if _, err := file.ReadAt(checksums, info.Size()-trailerSize); err != nil {
+			return nil, err
+		}
+		indexCRC, bloomCRC = binary.LittleEndian.Uint32(checksums[0:4]), binary.LittleEndian.Uint32(checksums[4:8])
 	}
 	indexOffset := binary.LittleEndian.Uint64(footer[0:8])
 	indexLength := binary.LittleEndian.Uint64(footer[8:16])
 	bloomOffset := binary.LittleEndian.Uint64(footer[16:24])
 	bloomLength := binary.LittleEndian.Uint64(footer[24:32])
-	bodyEnd := uint64(info.Size()) - uint64(sstableFooterSize)
+	bodyEnd := uint64(info.Size() - trailerSize)
 	if indexOffset > bodyEnd || indexLength > bodyEnd-indexOffset || bloomOffset != indexOffset+indexLength || bloomLength != bodyEnd-bloomOffset {
 		return nil, fmt.Errorf("%w: the footer's sections do not tile the %d-byte file", ErrCorruptTable, info.Size())
 	}
@@ -190,6 +259,9 @@ func loadSSTable(path string, file *os.File) (*SSTable, error) {
 	indexBytes := make([]byte, indexLength)
 	if _, err := file.ReadAt(indexBytes, int64(indexOffset)); err != nil {
 		return nil, fmt.Errorf("sstable: read index: %w", err)
+	}
+	if version >= 2 && crc32.ChecksumIEEE(indexBytes) != indexCRC {
+		return nil, fmt.Errorf("%w: the index does not match its checksum", ErrCorruptTable)
 	}
 	index, err := decodeIndex(indexBytes)
 	if err != nil {
@@ -200,12 +272,15 @@ func loadSSTable(path string, file *os.File) (*SSTable, error) {
 	if _, err := file.ReadAt(bloomBytes, int64(bloomOffset)); err != nil {
 		return nil, fmt.Errorf("sstable: read bloom: %w", err)
 	}
+	if version >= 2 && crc32.ChecksumIEEE(bloomBytes) != bloomCRC {
+		return nil, fmt.Errorf("%w: the bloom filter does not match its checksum", ErrCorruptTable)
+	}
 	bloom, err := UnmarshalBloom(bloomBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	return &SSTable{path: path, file: file, dataLength: int64(indexOffset), index: index, bloom: bloom}, nil
+	return &SSTable{path: path, file: file, version: version, dataLength: int64(indexOffset), index: index, bloom: bloom}, nil
 }
 
 func decodeIndex(indexBytes []byte) ([]indexEntry, error) {
@@ -224,8 +299,15 @@ func decodeIndex(indexBytes []byte) ([]indexEntry, error) {
 	return index, nil
 }
 
-func (t *SSTable) readerAt(offset int64) *bufio.Reader {
-	return bufio.NewReader(io.NewSectionReader(t.file, offset, t.dataLength-offset))
+func (t *SSTable) decodeEntry(source *checksummingReader) (Entry, error) {
+	if t.version >= 2 {
+		return decodeCheckedEntry(source, t.dataLength)
+	}
+	return decodeDataEntry(source.reader, t.dataLength)
+}
+
+func (t *SSTable) readerAt(offset int64) *checksummingReader {
+	return &checksummingReader{reader: bufio.NewReader(io.NewSectionReader(t.file, offset, t.dataLength-offset))}
 }
 
 func (t *SSTable) Get(key []byte) (Entry, bool, error) {
@@ -243,7 +325,7 @@ func (t *SSTable) Get(key []byte) (Entry, bool, error) {
 
 	reader := t.readerAt(int64(t.index[block].offset))
 	for range sstableIndexStride {
-		entry, err := decodeDataEntry(reader, t.dataLength)
+		entry, err := t.decodeEntry(reader)
 		if errors.Is(err, io.EOF) {
 			return Entry{}, false, nil
 		}
@@ -263,7 +345,7 @@ func (t *SSTable) Get(key []byte) (Entry, bool, error) {
 }
 
 func (t *SSTable) Iter() Iterator {
-	return &sstableIterator{reader: t.readerAt(0), limit: t.dataLength}
+	return &sstableIterator{table: t, reader: t.readerAt(0)}
 }
 
 // Seek returns an iterator that starts at the first entry with a key >= key.
@@ -275,7 +357,7 @@ func (t *SSTable) Seek(key []byte) Iterator {
 	if len(t.index) == 0 {
 		return t.Iter()
 	}
-	return &sstableIterator{reader: t.readerAt(int64(t.index[block].offset)), limit: t.dataLength, skipBelow: key}
+	return &sstableIterator{table: t, reader: t.readerAt(int64(t.index[block].offset)), skipBelow: key}
 }
 
 func (t *SSTable) maxEntries() int { return len(t.index) * sstableIndexStride }
@@ -283,8 +365,8 @@ func (t *SSTable) maxEntries() int { return len(t.index) * sstableIndexStride }
 func (t *SSTable) Close() error { return t.file.Close() }
 
 type sstableIterator struct {
-	reader    *bufio.Reader
-	limit     int64
+	table     *SSTable
+	reader    *checksummingReader
 	current   Entry
 	err       error
 	skipBelow []byte
@@ -292,7 +374,7 @@ type sstableIterator struct {
 
 func (iterator *sstableIterator) Next() bool {
 	for iterator.err == nil {
-		entry, err := decodeDataEntry(iterator.reader, iterator.limit)
+		entry, err := iterator.table.decodeEntry(iterator.reader)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				iterator.err = err
