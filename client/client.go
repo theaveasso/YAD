@@ -7,6 +7,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -20,6 +21,18 @@ var (
 	ErrNotFound = errors.New("client: key not found")
 	// ErrNeedsTag is returned by Scan when the prefix does not start with a {tag}.
 	ErrNeedsTag = errors.New("client: a scan prefix must start with a {tag}, or it would miss the shards its keys live in")
+	// ErrEmptyKey is returned for a key of zero length.
+	ErrEmptyKey = errors.New("client: empty key")
+	// ErrCrossShard is returned when one transaction touches keys of two shards; give its keys the same {tag}.
+	ErrCrossShard = errors.New("client: a transaction may only touch keys of one shard; give them the same {tag}")
+	// ErrSnapshotTooOld is returned when a transaction's snapshot was cleaned up before it finished;
+	// Update retries it on a fresh snapshot.
+	ErrSnapshotTooOld = errors.New("client: the transaction's snapshot is no longer kept")
+	// ErrNoLeader is returned when no replica could serve the call within the retry window:
+	// the cluster is electing a leader, or unreachable.
+	ErrNoLeader = errors.New("client: no leader answered")
+	// ErrClosed is returned by calls made after Close.
+	ErrClosed = errors.New("client: closed")
 )
 
 // Client is a connection to one cluster; it is safe for concurrent use.
@@ -31,6 +44,7 @@ type Client struct {
 	replicas []string
 	mu       sync.Mutex
 	idle     []*kvclient.RemoteStore
+	closed   bool
 }
 
 // Pair is one key and its value.
@@ -54,27 +68,35 @@ func Dial(addresses string) (*Client, error) {
 	return &Client{replicas: replicas}, nil
 }
 
-func (client *Client) borrow() *kvclient.RemoteStore {
+func (client *Client) borrow() (*kvclient.RemoteStore, error) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
+	if client.closed {
+		return nil, ErrClosed
+	}
 	if count := len(client.idle); count > 0 {
 		session := client.idle[count-1]
 		client.idle = client.idle[:count-1]
-		return session
+		return session, nil
 	}
-	return kvclient.NewRemoteStore(client.replicas)
+	return kvclient.NewRemoteStore(client.replicas), nil
 }
 
 func (client *Client) giveBack(session *kvclient.RemoteStore) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
+	if client.closed {
+		session.Close()
+		return
+	}
 	client.idle = append(client.idle, session)
 }
 
-// Close releases the client's connections.
+// Close releases the client's connections; calls still running finish, later calls return ErrClosed.
 func (client *Client) Close() error {
 	client.mu.Lock()
 	defer client.mu.Unlock()
+	client.closed = true
 	for _, session := range client.idle {
 		session.Close()
 	}
@@ -84,7 +106,10 @@ func (client *Client) Close() error {
 
 // Get returns the value of key, or ErrNotFound.
 func (client *Client) Get(ctx context.Context, key string) ([]byte, error) {
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return nil, err
+	}
 	defer client.giveBack(session)
 	value, err := session.GetContext(ctx, []byte(key))
 	return value, translate(err)
@@ -92,25 +117,35 @@ func (client *Client) Get(ctx context.Context, key string) ([]byte, error) {
 
 // Put sets key to value.
 func (client *Client) Put(ctx context.Context, key string, value []byte) error {
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return err
+	}
 	defer client.giveBack(session)
 	return translate(session.PutContext(ctx, []byte(key), value))
 }
 
 // Delete removes key; deleting a missing key is not an error.
 func (client *Client) Delete(ctx context.Context, key string) error {
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return err
+	}
 	defer client.giveBack(session)
 	return translate(session.DeleteContext(ctx, []byte(key)))
 }
 
-// Scan returns up to limit pairs whose keys start with prefix, in key order, all as of one moment.
+// Scan returns up to limit pairs whose keys start with prefix, in key order, all as of one moment;
+// a limit of 0 or less returns them all.
 // The prefix must start with a {tag}: the pairs come from that tag's shard.
 func (client *Client) Scan(ctx context.Context, prefix string, limit int) ([]Pair, error) {
 	if wire.LeadingTag([]byte(prefix)) == nil {
 		return nil, ErrNeedsTag
 	}
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return nil, err
+	}
 	defer client.giveBack(session)
 	txn, err := session.BeginContext(ctx, []byte(prefix), wire.IsolationSnapshot)
 	if err != nil {
@@ -132,8 +167,19 @@ func pairsOf(stored []kv.KV) []Pair {
 }
 
 func translate(err error) error {
-	if errors.Is(err, kv.ErrNotFound) {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, kv.ErrNotFound):
 		return ErrNotFound
+	case errors.Is(err, kv.ErrEmptyKey):
+		return ErrEmptyKey
+	case errors.Is(err, wire.ErrCrossShard):
+		return ErrCrossShard
+	case errors.Is(err, wire.ErrSnapshotTooOld):
+		return ErrSnapshotTooOld
+	case errors.Is(err, kvclient.ErrNoLeader):
+		return fmt.Errorf("%w: %w", ErrNoLeader, err)
 	}
 	return err
 }

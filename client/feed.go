@@ -56,11 +56,14 @@ func Consumer(name string) FollowOption {
 // Snapshot reads every key of the shard that shardKey lives in, as of one position.
 // Pass a {tag} to read that tag's shard; other keys may share it.
 func (client *Client) Snapshot(ctx context.Context, shardKey string) (Snapshot, error) {
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return Snapshot{}, err
+	}
 	defer client.giveBack(session)
 	at, pairs, err := session.SnapshotShardContext(ctx, shardctrl.ShardOf([]byte(shardKey)))
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, translate(err)
 	}
 	return snapshotOf(at, pairs)
 }
@@ -73,13 +76,16 @@ func (client *Client) Follow(ctx context.Context, shardKey string, from Position
 	for _, option := range options {
 		option(&settings)
 	}
-	session := client.borrow()
+	session, err := client.borrow()
+	if err != nil {
+		return err
+	}
 	defer client.giveBack(session)
 	fromSnapshot := from == FromSnapshot
 	if fromSnapshot {
 		from = 0
 	}
-	return session.FollowShard(ctx, shardctrl.ShardOf([]byte(shardKey)), uint64(from), fromSnapshot, settings.consumer, feedAdapter{view: view})
+	return translate(session.FollowShard(ctx, shardctrl.ShardOf([]byte(shardKey)), uint64(from), fromSnapshot, settings.consumer, feedAdapter{view: view}))
 }
 
 type feedAdapter struct {
