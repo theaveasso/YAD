@@ -28,13 +28,13 @@ func TestResyncOutlivesVersionRetention(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
-	store.snapshotPageSize = 1
-	store.snapshotPageDelay = 250 * time.Millisecond
+	store.SnapshotPageSize = 1
+	store.SnapshotPageDelay = 250 * time.Millisecond
 	at, pairs, err := store.SnapshotShard(taggedShard())
 	stop.Store(true)
 	<-writing
 	if err != nil {
-		t.Fatalf("a resync paging for %v under a 300 ms version retention failed: %v", 7*store.snapshotPageDelay, err)
+		t.Fatalf("a resync paging for %v under a 300 ms version retention failed: %v", 7*store.SnapshotPageDelay, err)
 	}
 	found := map[string]string{}
 	for _, pair := range pairs {

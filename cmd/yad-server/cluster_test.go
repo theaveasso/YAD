@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
@@ -160,7 +161,7 @@ func TestClusterKillLeader(t *testing.T) {
 	}
 
 	oldLeader := waitForLeader(t, processes, -1)
-	client := kvraft.NewRemoteStore(httpAddresses)
+	client := kvclient.NewRemoteStore(httpAddresses)
 	for number := range 100 {
 		if err := client.Put([]byte(fmt.Sprintf("key-%03d", number)), []byte(fmt.Sprint(number))); err != nil {
 			t.Fatalf("put %d: %v", number, err)
@@ -194,7 +195,7 @@ func httpAddressesOf(processes []*clusterProcess) []string {
 	return addresses
 }
 
-func putNumbered(t *testing.T, client *kvraft.RemoteStore, prefix string, count int) {
+func putNumbered(t *testing.T, client *kvclient.RemoteStore, prefix string, count int) {
 	t.Helper()
 	for number := range count {
 		if err := client.Put([]byte(fmt.Sprintf("%s-%03d", prefix, number)), []byte(fmt.Sprint(number))); err != nil {
@@ -203,7 +204,7 @@ func putNumbered(t *testing.T, client *kvraft.RemoteStore, prefix string, count 
 	}
 }
 
-func expectNumbered(t *testing.T, client *kvraft.RemoteStore, prefix string, count int) {
+func expectNumbered(t *testing.T, client *kvclient.RemoteStore, prefix string, count int) {
 	t.Helper()
 	for number := range count {
 		key := fmt.Sprintf("%s-%03d", prefix, number)
@@ -221,7 +222,7 @@ func TestClusterRestartFollower(t *testing.T) {
 	processes := startCluster(t, 3)
 	leader := waitForLeader(t, processes, -1)
 	follower := (leader + 1) % 3
-	client := kvraft.NewRemoteStore(httpAddressesOf(processes))
+	client := kvclient.NewRemoteStore(httpAddressesOf(processes))
 
 	putNumbered(t, client, "before", 50)
 	processes[follower].kill()
@@ -246,7 +247,7 @@ func TestClusterRestartAll(t *testing.T) {
 	}
 	processes := startCluster(t, 3)
 	waitForLeader(t, processes, -1)
-	client := kvraft.NewRemoteStore(httpAddressesOf(processes))
+	client := kvclient.NewRemoteStore(httpAddressesOf(processes))
 
 	putNumbered(t, client, "key", 100)
 	for _, process := range processes {

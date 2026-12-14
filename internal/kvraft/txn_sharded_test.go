@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"testing"
 	"time"
 
@@ -20,8 +21,8 @@ func transactionAcrossAMove(t *testing.T, options ServerOptions) error {
 	if config.Shards[shard] == 1 {
 		newOwner = 2
 	}
-	store := NewRemoteStore(append(append([]string{}, first.addresses...), second.addresses...))
-	store.retryFor = 2 * time.Second
+	store := kvclient.NewRemoteStore(append(append([]string{}, first.addresses...), second.addresses...))
+	store.RetryFor = 2 * time.Second
 	defer store.Close()
 	for _, key := range []string{"{move}x", "{move}y"} {
 		if err := store.Put([]byte(key), []byte("old")); err != nil {
@@ -104,8 +105,8 @@ func rangedTransactionAcrossAMove(t *testing.T, options ServerOptions) (CommitOu
 	if config.Shards[shard] == 1 {
 		newOwner = 2
 	}
-	store := NewRemoteStore(append(append([]string{}, first.addresses...), second.addresses...))
-	store.retryFor = 2 * time.Second
+	store := kvclient.NewRemoteStore(append(append([]string{}, first.addresses...), second.addresses...))
+	store.RetryFor = 2 * time.Second
 	defer store.Close()
 	txn, err := store.Begin([]byte("{room}x"), IsolationSerializable)
 	if err != nil {

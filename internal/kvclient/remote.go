@@ -1,9 +1,11 @@
-package kvraft
+package kvclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -28,9 +30,9 @@ type RemoteStore struct {
 
 	addresses     []string
 	httpClient    *http.Client
-	retryFor      time.Duration
-	scanPage      int
-	dropCutRanges bool
+	RetryFor      time.Duration
+	ScanPage      int
+	DropCutRanges bool
 
 	clientID uint64
 	sequence atomic.Uint64
@@ -38,15 +40,15 @@ type RemoteStore struct {
 	mu        sync.Mutex
 	preferred string
 
-	snapshotPageSize  int
-	snapshotPageDelay time.Duration
+	SnapshotPageSize  int
+	SnapshotPageDelay time.Duration
 }
 
 func NewRemoteStore(addresses []string) *RemoteStore {
 	return &RemoteStore{
 		addresses:  addresses,
 		httpClient: &http.Client{Timeout: 3 * time.Second},
-		retryFor:   5 * time.Second,
+		RetryFor:   5 * time.Second,
 		preferred:  addresses[0],
 		clientID:   rand.Uint64() | 1,
 	}
@@ -57,19 +59,34 @@ func keyPath(key []byte) string {
 }
 
 func (store *RemoteStore) Get(key []byte) ([]byte, error) {
-	return store.do(http.MethodGet, keyPath(key), nil)
+	return store.GetContext(context.Background(), key)
 }
 
 func (store *RemoteStore) Put(key, value []byte) error {
-	if len(key) == 0 {
-		return kv.ErrEmptyKey
-	}
-	_, err := store.do(http.MethodPut, keyPath(key), value)
-	return err
+	return store.PutContext(context.Background(), key, value)
 }
 
 func (store *RemoteStore) Delete(key []byte) error {
-	_, err := store.do(http.MethodDelete, keyPath(key), nil)
+	return store.DeleteContext(context.Background(), key)
+}
+
+// GetContext reads key; it gives up with ctx's error once ctx is done, also while it retries.
+func (store *RemoteStore) GetContext(ctx context.Context, key []byte) ([]byte, error) {
+	return store.do(ctx, http.MethodGet, keyPath(key), nil)
+}
+
+// PutContext writes key; it gives up with ctx's error once ctx is done.
+func (store *RemoteStore) PutContext(ctx context.Context, key, value []byte) error {
+	if len(key) == 0 {
+		return kv.ErrEmptyKey
+	}
+	_, err := store.do(ctx, http.MethodPut, keyPath(key), value)
+	return err
+}
+
+// DeleteContext deletes key; it gives up with ctx's error once ctx is done.
+func (store *RemoteStore) DeleteContext(ctx context.Context, key []byte) error {
+	_, err := store.do(ctx, http.MethodDelete, keyPath(key), nil)
 	return err
 }
 
@@ -113,26 +130,32 @@ func withReadMode(path, mode string) string {
 	return path + "?read=" + url.QueryEscape(mode)
 }
 
-func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
+func (store *RemoteStore) do(ctx context.Context, method, path string, body []byte) ([]byte, error) {
 	if method == http.MethodGet {
 		path = withReadMode(path, store.ReadMode)
 	}
 	sequence := store.sequence.Add(1)
-	deadline := time.Now().Add(store.retryFor)
+	deadline := time.Now().Add(store.RetryFor)
 	var lastErr error
 	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		address := store.target()
-		request, err := http.NewRequest(method, "http://"+address+path, bytes.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, method, "http://"+address+path, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
-		request.Header.Set(ClientIDHeader, strconv.FormatUint(store.clientID, 10))
-		request.Header.Set(SequenceHeader, strconv.FormatUint(sequence, 10))
+		request.Header.Set(wire.ClientIDHeader, strconv.FormatUint(store.clientID, 10))
+		request.Header.Set(wire.SequenceHeader, strconv.FormatUint(sequence, 10))
 		response, err := store.httpClient.Do(request)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
 			store.switchTo(store.nextAfter(address))
-			time.Sleep(50 * time.Millisecond)
+			waitBeforeRetry(ctx)
 			continue
 		}
 		responseBody, _ := io.ReadAll(response.Body)
@@ -146,45 +169,52 @@ func (store *RemoteStore) do(method, path string, body []byte) ([]byte, error) {
 		case http.StatusNotFound:
 			return nil, kv.ErrNotFound
 		case http.StatusBadRequest:
-			if strings.Contains(string(responseBody), errBadReadMode.Error()) {
-				return nil, errBadReadMode
+			if strings.Contains(string(responseBody), wire.ErrBadReadMode.Error()) {
+				return nil, wire.ErrBadReadMode
 			}
-			if strings.Contains(string(responseBody), errBadFeedRequest.Error()) {
-				return nil, errBadFeedRequest
+			if strings.Contains(string(responseBody), wire.ErrBadFeedRequest.Error()) {
+				return nil, wire.ErrBadFeedRequest
 			}
-			if strings.Contains(string(responseBody), ErrCrossShard.Error()) {
-				return nil, ErrCrossShard
+			if strings.Contains(string(responseBody), wire.ErrCrossShard.Error()) {
+				return nil, wire.ErrCrossShard
 			}
-			if strings.Contains(string(responseBody), ErrBadRange.Error()) {
-				return nil, ErrBadRange
+			if strings.Contains(string(responseBody), wire.ErrBadRange.Error()) {
+				return nil, wire.ErrBadRange
 			}
-			if strings.Contains(string(responseBody), ErrIsolationTooWeak.Error()) {
-				return nil, ErrIsolationTooWeak
+			if strings.Contains(string(responseBody), wire.ErrIsolationTooWeak.Error()) {
+				return nil, wire.ErrIsolationTooWeak
 			}
-			if strings.Contains(string(responseBody), ErrBadCommit.Error()) {
-				return nil, ErrBadCommit
+			if strings.Contains(string(responseBody), wire.ErrBadCommit.Error()) {
+				return nil, wire.ErrBadCommit
 			}
 			return nil, kv.ErrEmptyKey
 		case http.StatusGone:
-			if strings.Contains(string(responseBody), ErrFeedTrimmed.Error()) {
-				return nil, ErrFeedTrimmed
+			if strings.Contains(string(responseBody), wire.ErrFeedTrimmed.Error()) {
+				return nil, wire.ErrFeedTrimmed
 			}
-			return nil, ErrSnapshotTooOld
+			return nil, wire.ErrSnapshotTooOld
 		case http.StatusMisdirectedRequest:
-			lastErr = ErrNotLeader
-			if leader := response.Header.Get(LeaderHeader); leader != "" && leader != address {
+			lastErr = wire.ErrNotLeader
+			if leader := response.Header.Get(wire.LeaderHeader); leader != "" && leader != address {
 				store.switchTo(leader)
 			} else {
 				store.switchTo(store.nextAfter(address))
-				time.Sleep(50 * time.Millisecond)
+				waitBeforeRetry(ctx)
 			}
 		case http.StatusServiceUnavailable, http.StatusConflict:
-			lastErr = ErrTimeout
+			lastErr = wire.ErrTimeout
 			store.switchTo(store.nextAfter(address))
-			time.Sleep(50 * time.Millisecond)
+			waitBeforeRetry(ctx)
 		default:
 			return nil, fmt.Errorf("kvraft: %s %s: %d %s", method, address, response.StatusCode, strings.TrimSpace(string(responseBody)))
 		}
 	}
-	return nil, fmt.Errorf("%w within %v: %w", ErrNoLeader, store.retryFor, lastErr)
+	return nil, fmt.Errorf("%w within %v: %w", ErrNoLeader, store.RetryFor, lastErr)
+}
+
+func waitBeforeRetry(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(50 * time.Millisecond):
+	}
 }

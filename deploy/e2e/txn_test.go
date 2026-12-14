@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -21,14 +22,14 @@ const (
 	bankKillAfter = 15 * time.Second
 )
 
-type e2eTxn struct{ *kvraft.RemoteTxn }
+type e2eTxn struct{ *kvclient.RemoteTxn }
 
 func (txn e2eTxn) Finish() (bool, string, error) {
 	outcome, err := txn.Commit()
 	return outcome.Committed, outcome.Reason, err
 }
 
-type e2eSession struct{ *kvraft.RemoteStore }
+type e2eSession struct{ *kvclient.RemoteStore }
 
 func (session e2eSession) Begin(key []byte) (txnworkload.Txn, error) {
 	txn, err := session.RemoteStore.Begin(key, kvraft.IsolationSnapshot)
@@ -38,7 +39,7 @@ func (session e2eSession) Begin(key []byte) (txnworkload.Txn, error) {
 	return e2eTxn{txn}, nil
 }
 
-func beginThroughCluster(store *kvraft.RemoteStore) txnworkload.BeginWith {
+func beginThroughCluster(store *kvclient.RemoteStore) txnworkload.BeginWith {
 	return func(key []byte, serializable bool) (txnworkload.Txn, error) {
 		isolation := kvraft.IsolationSnapshot
 		if serializable {
@@ -53,7 +54,7 @@ func beginThroughCluster(store *kvraft.RemoteStore) txnworkload.BeginWith {
 }
 
 func TestE2EWriteSkewDependsOnIsolation(t *testing.T) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	tag := "ward-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	underSnapshot, err := txnworkload.RunWriteSkew(beginThroughCluster(store), tag+"-si", false)
@@ -99,7 +100,7 @@ func waitForRangedCommits(t *testing.T) {
 
 func TestE2EPhantomDependsOnIsolation(t *testing.T) {
 	waitForRangedCommits(t)
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	tag := "rooms-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	underSnapshot, err := txnworkload.RunPhantom(beginThroughCluster(store), tag+"-si", false)
@@ -127,7 +128,7 @@ func TestE2EBankTransfersSurviveLeaderKill(t *testing.T) {
 	bank := txnworkload.Bank{
 		Tag: tag, Accounts: 8, StartBalance: 100, MaxTransfer: 20,
 		Transferrers: 4, Incrementers: 2, Auditors: 2, Pause: 5 * time.Millisecond,
-		NewSession: func() txnworkload.Session { return e2eSession{kvraft.NewRemoteStore([]string{clientAddress})} },
+		NewSession: func() txnworkload.Session { return e2eSession{kvclient.NewRemoteStore([]string{clientAddress})} },
 	}
 	setup := bank.NewSession()
 	if err := bank.Setup(setup); err != nil {

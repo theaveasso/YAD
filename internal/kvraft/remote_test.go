@@ -1,6 +1,7 @@
 package kvraft
 
 import (
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +19,7 @@ func TestRemoteStoreRetriesWrongGroup(t *testing.T) {
 		response.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
-	store := NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
+	store := kvclient.NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
 	defer store.Close()
 	if err := store.Put([]byte("k"), []byte("v")); err != nil {
 		t.Fatalf("put after a 409: %v", err)

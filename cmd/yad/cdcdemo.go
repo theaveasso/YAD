@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
@@ -107,7 +108,7 @@ func formatCounts(counts map[string]int) string {
 	return strings.Join(fields, "  ")
 }
 
-func runOrderWriter(store *kvraft.RemoteStore, prefix string) (int, error) {
+func runOrderWriter(store *kvclient.RemoteStore, prefix string) (int, error) {
 	changes := 0
 	for index := range demoSteps {
 		order := []byte(prefix + strconv.Itoa(rand.IntN(demoOrders)))
@@ -143,7 +144,7 @@ func runOrderWriter(store *kvraft.RemoteStore, prefix string) (int, error) {
 	return changes, nil
 }
 
-func waitForPosition(store *kvraft.RemoteStore, shard int, view *orderView, limit time.Duration) (uint64, error) {
+func waitForPosition(store *kvclient.RemoteStore, shard int, view *orderView, limit time.Duration) (uint64, error) {
 	deadline := time.Now().Add(limit)
 	for {
 		_, position := view.snapshot()
@@ -158,7 +159,7 @@ func waitForPosition(store *kvraft.RemoteStore, shard int, view *orderView, limi
 	}
 }
 
-func runCDCDemo(store *kvraft.RemoteStore, output io.Writer) error {
+func runCDCDemo(store *kvclient.RemoteStore, output io.Writer) error {
 	tag := "{shop-" + strconv.FormatUint(rand.Uint64()%(36*36*36*36), 36) + "}"
 	prefix := tag + "order-"
 	shard := shardctrl.ShardOf([]byte(tag))

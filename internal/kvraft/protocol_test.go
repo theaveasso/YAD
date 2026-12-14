@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,7 +102,7 @@ func (server *Server) protocol() int {
 	return server.state.Protocol
 }
 
-func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *RemoteStore {
+func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *kvclient.RemoteStore {
 	shard := shardctrl.ShardOf([]byte("{room}"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /txn/begin", func(response http.ResponseWriter, request *http.Request) {
@@ -120,8 +121,8 @@ func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *R
 	}
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	store := NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
-	store.retryFor = 300 * time.Millisecond
+	store := kvclient.NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
+	store.RetryFor = 300 * time.Millisecond
 	return store
 }
 

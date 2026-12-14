@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ import (
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
-func writeShardedKeys(t *testing.T, store *RemoteStore, count int) map[string]string {
+func writeShardedKeys(t *testing.T, store *kvclient.RemoteStore, count int) map[string]string {
 	t.Helper()
 	written := map[string]string{}
 	for index := range count {
@@ -27,7 +28,7 @@ func writeShardedKeys(t *testing.T, store *RemoteStore, count int) map[string]st
 	return written
 }
 
-func expectShardedKeys(t *testing.T, store *RemoteStore, written map[string]string) {
+func expectShardedKeys(t *testing.T, store *kvclient.RemoteStore, written map[string]string) {
 	t.Helper()
 	for key, want := range written {
 		got, err := store.Get([]byte(key))
@@ -67,7 +68,7 @@ func TestShardsMoveWhenGroupJoins(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 8000})
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(first.addresses)
+	store := kvclient.NewRemoteStore(first.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 60)
 
@@ -76,7 +77,7 @@ func TestShardsMoveWhenGroupJoins(t *testing.T) {
 	if len(shardsOf(config, 1)) != 6 || len(shardsOf(config, 2)) != 6 {
 		t.Fatalf("config %d: %v, want 6 shards per group", config.Num, config.Shards)
 	}
-	throughSecond := NewRemoteStore(second.addresses)
+	throughSecond := kvclient.NewRemoteStore(second.addresses)
 	defer throughSecond.Close()
 	expectShardedKeys(t, throughSecond, written)
 	waitForNoKeys(t, first, shardsOf(config, 2))
@@ -129,7 +130,7 @@ func runShardedWorkload(t *testing.T, cluster *shardedCluster, addresses []strin
 		reconfigure(ctx)
 	}()
 	for clientNumber := range 4 {
-		store := NewRemoteStore(addresses)
+		store := kvclient.NewRemoteStore(addresses)
 		store.ReadMode = readModes[clientNumber%len(readModes)]
 		running.Add(1)
 		go func() {
@@ -199,7 +200,7 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 2000})
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(first.addresses)
+	store := kvclient.NewRemoteStore(first.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 80)
 

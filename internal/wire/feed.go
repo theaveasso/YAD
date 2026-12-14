@@ -1,6 +1,11 @@
 package wire
 
-import "errors"
+import (
+	"encoding/base64"
+	"errors"
+	"time"
+	"unicode/utf8"
+)
 
 var ErrFeedTrimmed = errors.New("kvraft: that position is older than the change feed keeps; resync from a snapshot")
 
@@ -49,4 +54,31 @@ type SnapshotPage struct {
 type HoldResult struct {
 	Shard int    `json:"shard"`
 	At    uint64 `json:"at"`
+}
+
+const (
+	MaxChangesPerRead = 1000
+	MaxChangesWait    = time.Second
+	LatestPosition    = ^uint64(0)
+	ResyncHoldTTL     = 30 * time.Second
+)
+
+var ErrBadFeedRequest = errors.New("kvraft: a change-feed request needs a shard 0..11, numeric after/at/limit/wait, a consumer name of letters, digits, '-', '_' or '.', and (to hold a snapshot) an X-Client-Id")
+
+// TextOrBase64 is how a key and value travel: as text when both are UTF-8, otherwise both base64 and the flag set.
+func TextOrBase64(key, value []byte) (string, string, bool) {
+	if utf8.Valid(key) && utf8.Valid(value) {
+		return string(key), string(value), false
+	}
+	return base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(value), true
+}
+
+// FromBase64 undoes TextOrBase64 for a pair that travelled as base64.
+func FromBase64(key, value string) (string, string, error) {
+	decodedKey, err := base64.StdEncoding.DecodeString(key)
+	if err != nil {
+		return "", "", err
+	}
+	decodedValue, err := base64.StdEncoding.DecodeString(value)
+	return string(decodedKey), string(decodedValue), err
 }

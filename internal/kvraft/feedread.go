@@ -8,14 +8,13 @@ import (
 	"errors"
 	"github.com/theaveasso/YAD/internal/wire"
 	"time"
-	"unicode/utf8"
 )
 
 const (
-	maxChangesPerRead = 1000
-	maxChangesWait    = time.Second
-	latestPosition    = ^uint64(0)
-	resyncHoldTTL     = 30 * time.Second
+	maxChangesPerRead = wire.MaxChangesPerRead
+	maxChangesWait    = wire.MaxChangesWait
+	latestPosition    = wire.LatestPosition
+	resyncHoldTTL     = wire.ResyncHoldTTL
 )
 
 var (
@@ -34,26 +33,10 @@ type (
 func (stored storedEvent) change(shard int, timestamp uint64) ChangeEvent {
 	event := ChangeEvent{Shard: shard, Ts: timestamp, Txn: stored.Txn, Writes: make([]ChangeWrite, 0, len(stored.Writes))}
 	for _, write := range stored.Writes {
-		key, value, encoded := textOrBase64(write.Key, write.Value)
+		key, value, encoded := wire.TextOrBase64(write.Key, write.Value)
 		event.Writes = append(event.Writes, ChangeWrite{Key: key, Value: value, Delete: write.Delete, Base64: encoded})
 	}
 	return event
-}
-
-func textOrBase64(key, value []byte) (string, string, bool) {
-	if utf8.Valid(key) && utf8.Valid(value) {
-		return string(key), string(value), false
-	}
-	return base64.StdEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(value), true
-}
-
-func fromBase64(key, value string) (string, string, error) {
-	decodedKey, err := base64.StdEncoding.DecodeString(key)
-	if err != nil {
-		return "", "", err
-	}
-	decodedValue, err := base64.StdEncoding.DecodeString(value)
-	return string(decodedKey), string(decodedValue), err
 }
 
 func (server *Server) feedSignal() <-chan struct{} {
@@ -180,7 +163,7 @@ func (server *Server) visibleRange(shard int, at uint64, start, end []byte, limi
 			if tombstone {
 				continue
 			}
-			key, text, encoded := textOrBase64(userKey, value)
+			key, text, encoded := wire.TextOrBase64(userKey, value)
 			page.Pairs = append(page.Pairs, SnapshotPair{Key: key, Value: text, Base64: encoded})
 			if len(page.Pairs) == limit {
 				page.Next, page.More = base64.RawURLEncoding.EncodeToString(userKey), true

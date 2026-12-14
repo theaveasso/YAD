@@ -86,3 +86,20 @@ func (keyRange KeyRange) Valid() bool {
 func (keyRange KeyRange) Contains(key []byte) bool {
 	return bytes.Compare(key, keyRange.Start) >= 0 && bytes.Compare(key, keyRange.End) < 0
 }
+
+// CommitWrite is one write of a commit request; Delete writes a tombstone.
+type CommitWrite struct {
+	Key    string `json:"key"`
+	Value  string `json:"value,omitempty"`
+	Delete bool   `json:"delete,omitempty"`
+}
+
+// CommitRequest is the body of POST /txn/commit: the snapshot, the isolation, what was read and what to write.
+type CommitRequest struct {
+	Shard     int           `json:"shard"`
+	Snapshot  uint64        `json:"snapshot"`
+	Isolation Isolation     `json:"isolation,omitempty"`
+	Reads     []string      `json:"reads,omitempty"`
+	Ranges    []KeyRange    `json:"ranges,omitempty"`
+	Writes    []CommitWrite `json:"writes"`
+}

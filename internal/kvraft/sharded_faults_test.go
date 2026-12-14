@@ -1,6 +1,7 @@
 package kvraft
 
 import (
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,7 +15,7 @@ func TestShardPullSkipsAHungReplicaOfTheOldOwner(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{})
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(first.addresses)
+	store := kvclient.NewRemoteStore(first.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 40)
 	first.hang(t, 0, func(request *http.Request) bool {
@@ -26,7 +27,7 @@ func TestShardPullSkipsAHungReplicaOfTheOldOwner(t *testing.T) {
 	if len(shardsOf(config, 2)) != 6 {
 		t.Fatalf("config %d: %v", config.Num, config.Shards)
 	}
-	throughSecond := NewRemoteStore(second.addresses)
+	throughSecond := kvclient.NewRemoteStore(second.addresses)
 	defer throughSecond.Close()
 	expectShardedKeys(t, throughSecond, written)
 }
@@ -55,7 +56,7 @@ func TestShardDeleteWithoutTheInternalTokenIsRefused(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{})
 	group := cluster.addGroup(1)
 	config := cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(group.addresses)
+	store := kvclient.NewRemoteStore(group.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 40)
 	leader := group.leader()

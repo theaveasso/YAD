@@ -7,6 +7,7 @@ import (
 
 	"github.com/theaveasso/YAD/internal/kv"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
@@ -21,7 +22,7 @@ type shellTxn interface {
 
 type beginFunc func(key []byte, isolation kvraft.Isolation) (shellTxn, error)
 
-func remoteBegin(store *kvraft.RemoteStore) beginFunc {
+func remoteBegin(store *kvclient.RemoteStore) beginFunc {
 	return func(key []byte, isolation kvraft.Isolation) (shellTxn, error) {
 		return store.Begin(key, isolation)
 	}

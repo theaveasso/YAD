@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
@@ -34,7 +35,7 @@ func TestShardedProcessesMoveShardsToANewGroup(t *testing.T) {
 	token := []string{"YAD_INTERNAL_TOKEN=test-internal-token"}
 	first := startClusterWith(t, 3, []string{"--group", "1", controllerFlag}, token)
 	waitForShards(t, first, 1, 12)
-	client := kvraft.NewRemoteStore(httpAddressesOf(first))
+	client := kvclient.NewRemoteStore(httpAddressesOf(first))
 	putNumbered(t, client, "sharded", 60)
 
 	second := startClusterWith(t, 3, []string{"--group", "2", controllerFlag}, token)
@@ -46,7 +47,7 @@ func TestShardedProcessesMoveShardsToANewGroup(t *testing.T) {
 		t.Fatalf("shards split %v / %v, want 6 / 6", firstStatus.Shards, secondStatus.Shards)
 	}
 
-	throughSecond := kvraft.NewRemoteStore(httpAddressesOf(second))
+	throughSecond := kvclient.NewRemoteStore(httpAddressesOf(second))
 	for number := range 60 {
 		value, err := throughSecond.Get([]byte(fmt.Sprintf("sharded-%03d", number)))
 		if err != nil || string(value) != fmt.Sprint(number) {

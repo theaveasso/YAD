@@ -6,18 +6,19 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/txnworkload"
 )
 
-type finishingTxn struct{ *kvraft.RemoteTxn }
+type finishingTxn struct{ *kvclient.RemoteTxn }
 
 func (txn finishingTxn) Finish() (bool, string, error) {
 	outcome, err := txn.Commit()
 	return outcome.Committed, outcome.Reason, err
 }
 
-func beginWith(store *kvraft.RemoteStore) txnworkload.BeginWith {
+func beginWith(store *kvclient.RemoteStore) txnworkload.BeginWith {
 	return func(key []byte, serializable bool) (txnworkload.Txn, error) {
 		isolation := kvraft.IsolationSnapshot
 		if serializable {

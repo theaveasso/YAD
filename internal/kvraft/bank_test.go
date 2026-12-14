@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"strings"
 	"sync"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 type bankSession struct {
-	*RemoteStore
+	*kvclient.RemoteStore
 	isolation Isolation
 }
 
@@ -25,7 +26,7 @@ func (session bankSession) Begin(key []byte) (txnworkload.Txn, error) {
 	return bankTxn{txn}, nil
 }
 
-type bankTxn struct{ *RemoteTxn }
+type bankTxn struct{ *kvclient.RemoteTxn }
 
 func (txn bankTxn) Finish() (bool, string, error) {
 	outcome, err := txn.Commit()
@@ -37,8 +38,8 @@ func newBank(addresses []string, isolation Isolation) txnworkload.Bank {
 		Tag: "bank", Accounts: 8, StartBalance: 100, MaxTransfer: 20,
 		Transferrers: 4, Incrementers: 3, Auditors: 2, Pause: 2 * time.Millisecond,
 		NewSession: func() txnworkload.Session {
-			store := NewRemoteStore(addresses)
-			store.retryFor = 2 * time.Second
+			store := kvclient.NewRemoteStore(addresses)
+			store.RetryFor = 2 * time.Second
 			return bankSession{store, isolation}
 		},
 	}

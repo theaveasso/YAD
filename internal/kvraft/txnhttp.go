@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"encoding/json"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/url"
 	"strconv"
 
@@ -36,7 +37,7 @@ func txnScanCommand(command Command, query url.Values) (Command, error) {
 }
 
 func commitCommand(command Command, body []byte) (Command, error) {
-	var request commitRequest
+	var request wire.CommitRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		return command, err
 	}

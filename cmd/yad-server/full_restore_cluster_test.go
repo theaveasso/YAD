@@ -20,6 +20,7 @@ import (
 
 	"github.com/theaveasso/YAD/internal/backup"
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/linearizability"
 	"github.com/theaveasso/YAD/internal/objectstore"
@@ -158,7 +159,7 @@ func dataAddresses(cluster *restoreCluster) []string {
 	return append(httpAddressesOf(cluster.groups[1]), httpAddressesOf(cluster.groups[2])...)
 }
 
-type restoreSession struct{ store *kvraft.RemoteStore }
+type restoreSession struct{ store *kvclient.RemoteStore }
 
 func (session restoreSession) Begin(key []byte) (txnworkload.Txn, error) {
 	txn, err := session.store.Begin(key, kvraft.IsolationSnapshot)
@@ -170,7 +171,7 @@ func (session restoreSession) Begin(key []byte) (txnworkload.Txn, error) {
 
 func (session restoreSession) Close() error { return session.store.Close() }
 
-type restoreTxn struct{ *kvraft.RemoteTxn }
+type restoreTxn struct{ *kvclient.RemoteTxn }
 
 func (txn restoreTxn) Finish() (bool, string, error) {
 	outcome, err := txn.Commit()
@@ -226,11 +227,11 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	cluster.waitForStatus(2, "protocol 2", func(nodeStatus kvraft.Status) bool { return nodeStatus.Protocol >= 2 })
 	cluster.waitForStatus(1, "protocol 2", func(nodeStatus kvraft.Status) bool { return nodeStatus.Protocol >= 2 })
 
-	client := kvraft.NewRemoteStore(dataAddresses(cluster))
+	client := kvclient.NewRemoteStore(dataAddresses(cluster))
 	putNumbered(t, client, "before", 200)
 
 	bank := txnworkload.Bank{Tag: "bank", Accounts: 6, StartBalance: 100, MaxTransfer: 20, Transferrers: 2, Auditors: 1, Pause: 5 * time.Millisecond,
-		NewSession: func() txnworkload.Session { return restoreSession{kvraft.NewRemoteStore(dataAddresses(cluster))} }}
+		NewSession: func() txnworkload.Session { return restoreSession{kvclient.NewRemoteStore(dataAddresses(cluster))} }}
 	setup := bank.NewSession()
 	if err := bank.Setup(setup); err != nil {
 		t.Fatal(err)
@@ -352,7 +353,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 		t.Fatalf("after the restore %d shards are served, want %d: %v", len(served), shardctrl.NumShards, served)
 	}
 
-	restoredClient := kvraft.NewRemoteStore(dataAddresses(cluster))
+	restoredClient := kvclient.NewRemoteStore(dataAddresses(cluster))
 	expectNumbered(t, restoredClient, "before", 200)
 	lost := 0
 	for number := range 30 {
@@ -406,7 +407,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	for clientNumber := range 4 {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			linearizability.RunKVWorkload(workloadCtx, clientNumber, kvraft.NewRemoteStore(dataAddresses(cluster)), linearizability.KVWorkload{Keys: 6, KeyPrefix: "lin-", Pause: 2 * time.Millisecond}, recorder)
+			linearizability.RunKVWorkload(workloadCtx, clientNumber, kvclient.NewRemoteStore(dataAddresses(cluster)), linearizability.KVWorkload{Keys: 6, KeyPrefix: "lin-", Pause: 2 * time.Millisecond}, recorder)
 		}()
 	}
 	for range 4 {
@@ -463,7 +464,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 func restoreAgain(t *testing.T, cluster *restoreCluster, first backup.Restore) {
 	t.Helper()
 	ctx := context.Background()
-	client := kvraft.NewRemoteStore(dataAddresses(cluster))
+	client := kvclient.NewRemoteStore(dataAddresses(cluster))
 	putNumbered(t, client, "second", 50)
 	for _, gid := range []int{1, 2} {
 		cluster.waitForStatus(gid, "settled", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Moving) == 0 })
@@ -484,7 +485,7 @@ func restoreAgain(t *testing.T, cluster *restoreCluster, first backup.Restore) {
 			return nodeStatus.Incarnation == second.ID && len(nodeStatus.Moving) == 0
 		})
 	}
-	restored := kvraft.NewRemoteStore(dataAddresses(cluster))
+	restored := kvclient.NewRemoteStore(dataAddresses(cluster))
 	expectNumbered(t, restored, "before", 200)
 	expectNumbered(t, restored, "second", 50)
 	resyncAt, _, err := restored.SnapshotShard(shardctrl.ShardOf([]byte("{feed}")))

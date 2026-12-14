@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
@@ -112,7 +113,7 @@ func waitForShardOwner(t *testing.T, shard, group int) {
 }
 
 func writeCDCWorkload(ctx context.Context, tag string, writer int) (writes int) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	key := func() []byte { return []byte(tag + "k" + strconv.Itoa(rand.IntN(cdcKeysPerTag))) }
 	for index := 0; ctx.Err() == nil; index++ {
@@ -122,7 +123,7 @@ func writeCDCWorkload(ctx context.Context, tag string, writer int) (writes int) 
 		case 0:
 			err = store.Delete(key())
 		case 1:
-			var txn *kvraft.RemoteTxn
+			var txn *kvclient.RemoteTxn
 			if txn, err = store.Begin(key(), kvraft.IsolationSnapshot); err == nil {
 				txn.Put(key(), value)
 				txn.Delete(key())
@@ -139,7 +140,7 @@ func writeCDCWorkload(ctx context.Context, tag string, writer int) (writes int) 
 	return writes
 }
 
-func waitForFeedPosition(t *testing.T, store *kvraft.RemoteStore, shard int, view *cdcView, name string) uint64 {
+func waitForFeedPosition(t *testing.T, store *kvclient.RemoteStore, shard int, view *cdcView, name string) uint64 {
 	t.Helper()
 	deadline := time.Now().Add(cdcCatchUp)
 	for {
@@ -155,7 +156,7 @@ func waitForFeedPosition(t *testing.T, store *kvraft.RemoteStore, shard int, vie
 	}
 }
 
-func expectViewEqualsDatabase(t *testing.T, store *kvraft.RemoteStore, shard int, tag string, view *cdcView, name string) {
+func expectViewEqualsDatabase(t *testing.T, store *kvclient.RemoteStore, shard int, tag string, view *cdcView, name string) {
 	t.Helper()
 	values, position := view.state()
 	at, pairs, err := store.SnapshotShard(shard)
@@ -204,7 +205,7 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 	}
 	_, termBefore := waitForGroupLeader(t, owner, 1)
 
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	live, slow := &cdcView{}, &cdcView{}
 	slow.delay.Store(int64(cdcSlowDelay))
@@ -219,7 +220,7 @@ func TestE2EChangeFeedSurvivesLeaderKillAndMove(t *testing.T) {
 		following.Add(1)
 		go func() {
 			defer following.Done()
-			follower := kvraft.NewRemoteStore([]string{clientAddress})
+			follower := kvclient.NewRemoteStore([]string{clientAddress})
 			defer follower.Close()
 			if err := follower.FollowShard(consumers, shard, 0, true, consumer.name, consumer.view); err != nil && consumers.Err() == nil {
 				failures <- fmt.Errorf("%s: %w", consumer.name, err)

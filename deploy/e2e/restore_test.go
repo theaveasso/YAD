@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/backup"
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/objectstore"
 )
 
@@ -161,7 +161,7 @@ func portForward(t *testing.T, podName string, localPort int) string {
 
 func TestE2EWipedNodeRestoresFromS3(t *testing.T) {
 	bucket := snapshotBucketClient(t)
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
 	leader, _ := waitForGroupLeader(t, 1, 1)
 	wiped := fmt.Sprintf("yad-g1-%d", (int(leader[len(leader)-1]-'0')+1)%replicasPerGroup)
@@ -189,6 +189,6 @@ func TestE2EWipedNodeRestoresFromS3(t *testing.T) {
 	waitForPodMetric(t, wiped, "yad_raft_last_applied", time.Minute, func(value float64) bool { return value >= leaderCommit })
 	t.Logf("%s wiped; restored from S3 at index %.0f; caught up to the leader's commit index %.0f in %v", wiped, restoredIndex, leaderCommit, time.Since(started).Round(time.Second))
 
-	throughWiped := kvraft.NewRemoteStore([]string{portForward(t, wiped, 18000)})
+	throughWiped := kvclient.NewRemoteStore([]string{portForward(t, wiped, 18000)})
 	expectAll(t, throughWiped, acknowledged)
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
@@ -23,7 +24,7 @@ func (feed *fakeFeed) Changes(shard int, after uint64, limit int, wait time.Dura
 	return kvraft.ChangeBatch{Shard: shard, Events: []kvraft.ChangeEvent{}, Clock: feed.clock}, nil
 }
 
-func (feed *fakeFeed) FollowShard(ctx context.Context, shard int, position uint64, fromSnapshot bool, consumer string, handler kvraft.FeedHandler) error {
+func (feed *fakeFeed) FollowShard(ctx context.Context, shard int, position uint64, fromSnapshot bool, consumer string, handler kvclient.FeedHandler) error {
 	feed.mu.Lock()
 	feed.follows = append(feed.follows, fmt.Sprintf("%d/%d/%s", shard, position, startText(fromSnapshot)))
 	feed.mu.Unlock()

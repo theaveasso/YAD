@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/linearizability"
 	"github.com/theaveasso/YAD/internal/metrics"
@@ -53,7 +54,7 @@ func podReads(podName string) (map[string]float64, error) {
 }
 
 type modeReader struct {
-	*kvraft.RemoteStore
+	*kvclient.RemoteStore
 	served *atomic.Int64
 }
 
@@ -88,7 +89,7 @@ func TestE2EReadsSpreadAcrossPodsUnderChaos(t *testing.T) {
 	var clients sync.WaitGroup
 	for clientNumber := range 2 * len(readModes) {
 		choice := clientNumber % len(readModes)
-		store := kvraft.NewRemoteStore([]string{clientAddress})
+		store := kvclient.NewRemoteStore([]string{clientAddress})
 		store.ReadMode = readModes[choice]
 		clients.Add(1)
 		go func() {
@@ -194,7 +195,7 @@ func timeReadsByPath(t *testing.T, key []byte, label string) {
 	t.Helper()
 	groups := dataGroups(t)
 	for _, mode := range readModes {
-		store := kvraft.NewRemoteStore([]string{clientAddress})
+		store := kvclient.NewRemoteStore([]string{clientAddress})
 		store.ReadMode = mode
 		before := servedReadTotals(t, groups)
 		var latencies metrics.Histogram
@@ -224,7 +225,7 @@ func timeReadsByPath(t *testing.T, key []byte, label string) {
 func TestE2EReadLatencyByPath(t *testing.T) {
 	waitForRollout(t)
 	key := []byte(fmt.Sprintf("latency-%d", time.Now().UnixNano()))
-	writer := kvraft.NewRemoteStore([]string{clientAddress})
+	writer := kvclient.NewRemoteStore([]string{clientAddress})
 	defer writer.Close()
 	if err := writer.Put(key, []byte("v")); err != nil {
 		t.Fatal(err)

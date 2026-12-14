@@ -11,13 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
 type feedFollower interface {
 	Changes(shard int, after uint64, limit int, wait time.Duration, consumer string) (kvraft.ChangeBatch, error)
-	FollowShard(ctx context.Context, shard int, position uint64, fromSnapshot bool, consumer string, handler kvraft.FeedHandler) error
+	FollowShard(ctx context.Context, shard int, position uint64, fromSnapshot bool, consumer string, handler kvclient.FeedHandler) error
 }
 
 type lockedWriter struct {

@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"reflect"
 	"strings"
 	"testing"
@@ -253,7 +254,7 @@ func TestBackupGroupClientFreezesCapturesAndThaws(t *testing.T) {
 	client := NewBackupGroupClient("test-token")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	store := NewRemoteStore(servers)
+	store := kvclient.NewRemoteStore(servers)
 	if err := store.Put([]byte("before"), []byte("1")); err != nil {
 		t.Fatal(err)
 	}

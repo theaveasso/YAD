@@ -2,7 +2,7 @@ package kvraft
 
 import (
 	"encoding/base64"
-	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/url"
 	"strconv"
 	"time"
@@ -12,7 +12,7 @@ import (
 
 const maxConsumerNameLength = 64
 
-var errBadFeedRequest = errors.New("kvraft: a change-feed request needs a shard 0..11, numeric after/at/limit/wait, a consumer name of letters, digits, '-', '_' or '.', and (to hold a snapshot) an X-Client-Id")
+var errBadFeedRequest = wire.ErrBadFeedRequest
 
 func validConsumerName(name string) bool {
 	if len(name) > maxConsumerNameLength {

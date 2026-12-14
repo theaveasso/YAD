@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
@@ -130,7 +131,7 @@ func waitForRollout(t *testing.T) {
 	}
 }
 
-func writeKeys(t *testing.T, store *kvraft.RemoteStore, prefix string, count int, acknowledged map[string]string) {
+func writeKeys(t *testing.T, store *kvclient.RemoteStore, prefix string, count int, acknowledged map[string]string) {
 	t.Helper()
 	for index := range count {
 		key := fmt.Sprintf("%s-%d", prefix, index)
@@ -141,7 +142,7 @@ func writeKeys(t *testing.T, store *kvraft.RemoteStore, prefix string, count int
 	}
 }
 
-func expectAll(t *testing.T, store *kvraft.RemoteStore, acknowledged map[string]string) {
+func expectAll(t *testing.T, store *kvclient.RemoteStore, acknowledged map[string]string) {
 	t.Helper()
 	for key, want := range acknowledged {
 		got, err := store.Get([]byte(key))
@@ -152,7 +153,7 @@ func expectAll(t *testing.T, store *kvraft.RemoteStore, acknowledged map[string]
 }
 
 func TestE2ELeaderPodDeleted(t *testing.T) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
 	oldLeader, oldTerm := waitForGroupLeader(t, 1, 1)
 
@@ -171,7 +172,7 @@ func TestE2ELeaderPodDeleted(t *testing.T) {
 }
 
 func TestE2ERestartAll(t *testing.T) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
 	leaderTerms(t)
 	writeKeys(t, store, "restart", 50, acknowledged)
