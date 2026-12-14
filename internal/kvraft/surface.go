@@ -82,6 +82,10 @@ func (server *Server) WriteMetrics(writer io.Writer, groupLabel string) {
 	term, isLeader := server.node.State()
 	commitIndex, lastApplied := server.node.Progress()
 	metrics.WriteRaftGauges(writer, groupLabel, term, isLeader, commitIndex, lastApplied)
+	server.writeRaftStats(writer, groupLabel)
+	if storage, reports := server.store.(interface{ WriteMetrics(io.Writer, string) }); reports {
+		storage.WriteMetrics(writer, groupLabel)
+	}
 	server.writeShardMetrics(writer, groupLabel)
 	metrics.WriteCounterHeader(writer, "yad_txn_range_checks_total", "Serializable commits whose scanned ranges this replica checked against the change feed.")
 	metrics.WriteSample(writer, "yad_txn_range_checks_total", groupLabel, float64(server.rangeChecks.Load()))
@@ -120,4 +124,15 @@ func (server *Server) writeShardMetrics(writer io.Writer, groupLabel string) {
 	}
 	metrics.WriteCounterHeader(writer, "yad_shards_installed_total", "Shards this node installed from another group.")
 	metrics.WriteSample(writer, "yad_shards_installed_total", groupLabel, float64(server.shardsInstalled.Load()))
+}
+
+func (server *Server) writeRaftStats(writer io.Writer, groupLabel string) {
+	stats := server.node.Stats()
+	metrics.WriteLabelledGauge(writer, "yad_raft_log_entries", "Log entries kept since the last snapshot.", groupLabel, float64(stats.LogEntries))
+	metrics.WriteLabelledGauge(writer, "yad_raft_snapshot_index", "Last log index the snapshot covers.", groupLabel, float64(stats.SnapshotIndex))
+	metrics.WriteLabelledGauge(writer, "yad_raft_state_bytes", "Bytes of Raft state (term, vote and log) on disk.", groupLabel, float64(stats.StateBytes))
+	metrics.WriteCounterHeader(writer, "yad_raft_persists_total", "Times this node wrote its Raft state to disk.")
+	metrics.WriteSample(writer, "yad_raft_persists_total", groupLabel, float64(stats.Persists))
+	metrics.WriteCounterHeader(writer, "yad_raft_persist_seconds_total", "Seconds spent writing Raft state to disk; divided by yad_raft_persists_total it is the time per write.")
+	metrics.WriteSample(writer, "yad_raft_persist_seconds_total", groupLabel, stats.PersistTime.Seconds())
 }

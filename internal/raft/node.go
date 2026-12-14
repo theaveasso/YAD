@@ -57,6 +57,9 @@ type Node struct {
 	applyNow     chan struct{}
 
 	sendingSnapshot map[int]bool
+
+	persists    int
+	persistTime time.Duration
 }
 
 type persistentState struct {
@@ -143,9 +146,12 @@ func (node *Node) save(snapshot []byte) {
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
 		panic(err)
 	}
+	started := time.Now()
 	if err := node.persister.Save(buffer.Bytes(), snapshot); err != nil {
 		panic(err)
 	}
+	node.persists++
+	node.persistTime += time.Since(started)
 }
 
 func (node *Node) readPersist(state []byte) error {

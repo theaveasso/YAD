@@ -32,6 +32,7 @@ func (db *DB) maybeCompact() error {
 	}
 	db.nextFileNumber++
 
+	db.compactions++
 	oldTables, oldNames := db.tables, db.tableNames
 	db.tables = []*SSTable{newTable}
 	db.tableNames = []string{newName}

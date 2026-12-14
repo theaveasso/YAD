@@ -25,6 +25,8 @@ type DB struct {
 	tableNames     []string
 	nextFileNumber int
 	closed         bool
+	flushes        int
+	compactions    int
 }
 
 type Options struct {
@@ -193,6 +195,7 @@ func (db *DB) flushLocked() error {
 			return err
 		}
 		db.nextFileNumber++
+		db.flushes++
 		db.tables = append([]*SSTable{table}, db.tables...)
 		db.tableNames = append([]string{name}, db.tableNames...)
 		if err := db.writeManifest(); err != nil {
