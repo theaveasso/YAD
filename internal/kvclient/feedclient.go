@@ -68,7 +68,7 @@ func (store *RemoteStore) SnapshotShardContext(ctx context.Context, shard int) (
 	if err != nil {
 		return 0, nil, err
 	}
-	defer store.do(context.Background(), http.MethodPost, "/changes/"+strconv.Itoa(shard)+"/hold?release=1", nil)
+	defer store.releaseHold(ctx, shard)
 	renewed := time.Now()
 	var pairs []wire.SnapshotPair
 	query := url.Values{}
@@ -108,6 +108,12 @@ func (store *RemoteStore) SnapshotShardContext(ctx context.Context, shard int) (
 		}
 		query.Set("after", page.Next)
 	}
+}
+
+func (store *RemoteStore) releaseHold(ctx context.Context, shard int) {
+	releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), holdReleaseBudget)
+	defer cancel()
+	store.do(releasing, http.MethodPost, "/changes/"+strconv.Itoa(shard)+"/hold?release=1", nil)
 }
 
 func (store *RemoteStore) holdSnapshot(ctx context.Context, shard int, at uint64) (uint64, error) {
@@ -165,6 +171,8 @@ func (store *RemoteStore) FollowShard(ctx context.Context, shard int, position u
 	}
 	return ctx.Err()
 }
+
+const holdReleaseBudget = time.Second
 
 func pause(ctx context.Context, duration time.Duration) {
 	select {
