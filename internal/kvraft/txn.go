@@ -17,14 +17,13 @@ const (
 )
 
 const (
-	AbortWriteConflict   = "write_conflict"
-	AbortReadConflict    = "read_conflict"
-	AbortSnapshotTooOld  = "snapshot_too_old"
-	AbortInvalidSnapshot = "invalid_snapshot"
-
-	AbortReadRangeConflict = "read_range_conflict"
-	AbortValidationTooLong = "validation_too_long"
-	AbortRangesNotEnabled  = "ranges_not_enabled"
+	AbortWriteConflict     = wire.AbortWriteConflict
+	AbortReadConflict      = wire.AbortReadConflict
+	AbortSnapshotTooOld    = wire.AbortSnapshotTooOld
+	AbortInvalidSnapshot   = wire.AbortInvalidSnapshot
+	AbortReadRangeConflict = wire.AbortReadRangeConflict
+	AbortValidationTooLong = wire.AbortValidationTooLong
+	AbortRangesNotEnabled  = wire.AbortRangesNotEnabled
 )
 
 const (

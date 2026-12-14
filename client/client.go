@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/kvclient"
@@ -22,8 +23,14 @@ var (
 )
 
 // Client is a connection to one cluster; it is safe for concurrent use.
+//
+// The cluster applies each client's writes once, in order, even when a retry sends one twice. That needs one
+// request at a time per client identity, so Client keeps a pool of sessions, each its own identity, and every call
+// borrows one. The pool grows to the most calls ever in flight at once.
 type Client struct {
-	remote *kvclient.RemoteStore
+	replicas []string
+	mu       sync.Mutex
+	idle     []*kvclient.RemoteStore
 }
 
 // Pair is one key and its value.
@@ -44,26 +51,57 @@ func Dial(addresses string) (*Client, error) {
 	if len(replicas) == 0 {
 		return nil, errors.New("client: no address to dial")
 	}
-	return &Client{remote: kvclient.NewRemoteStore(replicas)}, nil
+	return &Client{replicas: replicas}, nil
+}
+
+func (client *Client) borrow() *kvclient.RemoteStore {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if count := len(client.idle); count > 0 {
+		session := client.idle[count-1]
+		client.idle = client.idle[:count-1]
+		return session
+	}
+	return kvclient.NewRemoteStore(client.replicas)
+}
+
+func (client *Client) giveBack(session *kvclient.RemoteStore) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	client.idle = append(client.idle, session)
 }
 
 // Close releases the client's connections.
-func (client *Client) Close() error { return client.remote.Close() }
+func (client *Client) Close() error {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	for _, session := range client.idle {
+		session.Close()
+	}
+	client.idle = nil
+	return nil
+}
 
 // Get returns the value of key, or ErrNotFound.
 func (client *Client) Get(ctx context.Context, key string) ([]byte, error) {
-	value, err := client.remote.GetContext(ctx, []byte(key))
+	session := client.borrow()
+	defer client.giveBack(session)
+	value, err := session.GetContext(ctx, []byte(key))
 	return value, translate(err)
 }
 
 // Put sets key to value.
 func (client *Client) Put(ctx context.Context, key string, value []byte) error {
-	return translate(client.remote.PutContext(ctx, []byte(key), value))
+	session := client.borrow()
+	defer client.giveBack(session)
+	return translate(session.PutContext(ctx, []byte(key), value))
 }
 
 // Delete removes key; deleting a missing key is not an error.
 func (client *Client) Delete(ctx context.Context, key string) error {
-	return translate(client.remote.DeleteContext(ctx, []byte(key)))
+	session := client.borrow()
+	defer client.giveBack(session)
+	return translate(session.DeleteContext(ctx, []byte(key)))
 }
 
 // Scan returns up to limit pairs whose keys start with prefix, in key order, all as of one moment.
@@ -72,7 +110,9 @@ func (client *Client) Scan(ctx context.Context, prefix string, limit int) ([]Pai
 	if wire.LeadingTag([]byte(prefix)) == nil {
 		return nil, ErrNeedsTag
 	}
-	txn, err := client.remote.BeginContext(ctx, []byte(prefix), wire.IsolationSnapshot)
+	session := client.borrow()
+	defer client.giveBack(session)
+	txn, err := session.BeginContext(ctx, []byte(prefix), wire.IsolationSnapshot)
 	if err != nil {
 		return nil, translate(err)
 	}

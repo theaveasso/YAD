@@ -14,6 +14,17 @@ const (
 	IsolationSerializable Isolation = "serializable"
 )
 
+// Why a commit aborted, as CommitOutcome.Reason carries it.
+const (
+	AbortWriteConflict     = "write_conflict"
+	AbortReadConflict      = "read_conflict"
+	AbortSnapshotTooOld    = "snapshot_too_old"
+	AbortInvalidSnapshot   = "invalid_snapshot"
+	AbortReadRangeConflict = "read_range_conflict"
+	AbortValidationTooLong = "validation_too_long"
+	AbortRangesNotEnabled  = "ranges_not_enabled"
+)
+
 var (
 	ErrCrossShard         = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
 	ErrBadCommit          = errors.New("kvraft: a commit needs a valid shard, 1 to 4096 writes, at most 4096 reads and 256 ranges, isolation snapshot or serializable, and a client ID")
