@@ -169,3 +169,23 @@ func TestSerializableRefusesWriteSkew(t *testing.T) {
 		t.Fatalf("%d doctors still on call, want exactly 1: serializable must stop both going off call", stillOnCall)
 	}
 }
+
+func TestATxnRefusesUseAfterUpdateReturns(t *testing.T) {
+	client, ctx := dial(t), context.Background()
+	var kept *Txn
+	if err := client.Update(ctx, func(txn *Txn) error {
+		kept = txn
+		return txn.Put("{late}key", []byte("in time"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kept.Put("{late}key", []byte("too late")); !errors.Is(err, ErrTxnDone) {
+		t.Fatalf("Put after Update returned = %v, want ErrTxnDone", err)
+	}
+	if _, err := kept.Get("{late}key"); !errors.Is(err, ErrTxnDone) {
+		t.Fatalf("Get after Update returned = %v, want ErrTxnDone", err)
+	}
+	if value, _ := client.Get(ctx, "{late}key"); string(value) != "in time" {
+		t.Fatalf("the key holds %q, want the committed value", value)
+	}
+}

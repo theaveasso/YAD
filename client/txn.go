@@ -10,8 +10,12 @@ import (
 	"github.com/theaveasso/YAD/internal/wire"
 )
 
-// ErrConflict is returned by Update when its transaction kept losing to concurrent ones.
-var ErrConflict = errors.New("client: the transaction kept conflicting with others")
+var (
+	// ErrConflict is returned by Update when its transaction kept losing to concurrent ones.
+	ErrConflict = errors.New("client: the transaction kept conflicting with others")
+	// ErrTxnDone is returned by a Txn used after the Update attempt that made it has ended.
+	ErrTxnDone = errors.New("client: the transaction is over; use the Txn only inside the function given to Update")
+)
 
 const (
 	maxAttempts    = 10
@@ -20,8 +24,9 @@ const (
 )
 
 // Txn is a transaction in progress: reads see one snapshot, writes stay buffered until Update commits them.
-// All its keys must be in one shard; give them the same {tag}.
+// All its keys must be in one shard; give them the same {tag}. A Txn is not safe for concurrent use.
 type Txn struct {
+	done      bool
 	ctx       context.Context
 	remote    *kvclient.RemoteStore
 	isolation wire.Isolation
@@ -49,10 +54,13 @@ func (client *Client) Update(ctx context.Context, work func(txn *Txn) error, opt
 		for _, option := range options {
 			option(txn)
 		}
-		if err := work(txn); err != nil {
+		err := work(txn)
+		if err != nil {
+			txn.done = true
 			return err
 		}
 		committed, err := txn.commit()
+		txn.done = true
 		if err != nil || committed {
 			return translate(err)
 		}
@@ -111,6 +119,9 @@ func (txn *Txn) Scan(prefix string, limit int) ([]Pair, error) {
 }
 
 func (txn *Txn) begin(key string) (*kvclient.RemoteTxn, error) {
+	if txn.done {
+		return nil, ErrTxnDone
+	}
 	if txn.started != nil {
 		return txn.started, nil
 	}
