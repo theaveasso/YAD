@@ -68,13 +68,13 @@ func (server *Server) FreezeForBackup(ctx context.Context, id string) error {
 	if server.IsLeader() && server.currentProtocol() < protocolBackup {
 		return ErrBackupNotEnabled
 	}
-	_, err := server.submit(ctx, Command{Operation: OperationBackupFreeze, BackupID: id, ProposedAt: time.Now().UnixNano()})
+	_, err := server.Submit(ctx, Command{Operation: OperationBackupFreeze, BackupID: id, ProposedAt: time.Now().UnixNano()})
 	return err
 }
 
 // ThawAfterBackup proposes the end of a freeze and returns once this leader has applied it.
 func (server *Server) ThawAfterBackup(ctx context.Context, id string) error {
-	_, err := server.submit(ctx, Command{Operation: OperationBackupThaw, BackupID: id, ProposedAt: time.Now().UnixNano()})
+	_, err := server.Submit(ctx, Command{Operation: OperationBackupThaw, BackupID: id, ProposedAt: time.Now().UnixNano()})
 	return err
 }
 

@@ -1,9 +1,11 @@
-package kvraft
+package kvhttp
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"net"
 	"net/http"
@@ -12,10 +14,10 @@ import (
 )
 
 const (
-	LeaderHeader     = "X-Leader-HTTP"
-	ForwardedHeader  = "X-YAD-Forwarded"
-	ConfigHeader     = "X-YAD-Config"
-	TxnOutcomeHeader = "X-YAD-Txn-Outcome"
+	LeaderHeader     = wire.LeaderHeader
+	ForwardedHeader  = wire.ForwardedHeader
+	ConfigHeader     = wire.ConfigHeader
+	TxnOutcomeHeader = wire.TxnOutcomeHeader
 )
 
 const statusClientClosedRequest = 499
@@ -119,32 +121,26 @@ func outcomeForStatus(status int) string {
 	}
 }
 
-func (server *Server) configNumber() int {
-	server.stateMu.RLock()
-	defer server.stateMu.RUnlock()
-	return server.state.Current.Num
-}
-
-func (server *Server) executeLocally(ctx context.Context, command Command, selfID int, peerHTTP map[int]string) answer {
+func executeLocally(ctx context.Context, server *kvraft.Server, command kvraft.Command, selfID int, peerHTTP map[int]string) answer {
 	value, err := server.Execute(ctx, command)
 	switch {
-	case err == nil && command.Operation == OperationCommit:
+	case err == nil && command.Operation == kvraft.OperationCommit:
 		return answer{status: http.StatusOK, body: value, outcome: "ok", txnOutcome: txnOutcomeOf(value)}
-	case err == nil && command.Operation != OperationPut && command.Operation != OperationDelete:
+	case err == nil && command.Operation != kvraft.OperationPut && command.Operation != kvraft.OperationDelete:
 		return answer{status: http.StatusOK, body: value, outcome: "ok"}
 	case err == nil:
 		return answer{status: http.StatusNoContent, outcome: "ok"}
-	case errors.Is(err, ErrNotLeader):
+	case errors.Is(err, kvraft.ErrNotLeader):
 		result := answer{status: http.StatusMisdirectedRequest, text: err.Error(), outcome: "not_leader"}
-		if leaderID := server.node.LeaderID(); leaderID != selfID {
+		if leaderID := server.LeaderID(); leaderID != selfID {
 			result.leaderHint = peerHTTP[leaderID]
 		}
 		return result
-	case errors.Is(err, ErrWrongGroup):
-		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.configNumber()), outcome: "wrong_group"}
-	case errors.Is(err, ErrFrozen):
+	case errors.Is(err, kvraft.ErrWrongGroup):
+		return answer{status: http.StatusConflict, text: err.Error(), configNum: strconv.Itoa(server.ConfigNumber()), outcome: "wrong_group"}
+	case errors.Is(err, kvraft.ErrFrozen):
 		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "frozen", frozen: true}
-	case errors.Is(err, ErrTimeout), errors.Is(err, ErrSnapshotAhead), errors.Is(err, ErrRangesNotEnabled):
+	case errors.Is(err, kvraft.ErrTimeout), errors.Is(err, kvraft.ErrSnapshotAhead), errors.Is(err, kvraft.ErrRangesNotEnabled):
 		return answer{status: http.StatusServiceUnavailable, text: err.Error(), outcome: "timeout"}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return cancelledAnswer(err)

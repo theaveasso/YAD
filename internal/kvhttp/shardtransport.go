@@ -1,39 +1,32 @@
-package kvraft
+package kvhttp
 
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/shardctrl"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/theaveasso/YAD/internal/kv"
 )
 
 const (
-	fetchShardPath      = "/internal/shards/fetch"
-	deleteShardPath     = "/internal/shards/delete"
-	InternalTokenHeader = "X-YAD-Internal-Token"
+	fetchShardPath      = wire.FetchShardPath
+	deleteShardPath     = wire.DeleteShardPath
+	InternalTokenHeader = wire.InternalTokenHeader
 )
-
-// ShardPayload is a shard as it moves between groups: its stored versions and its per-client and transaction state.
-type ShardPayload struct {
-	Pairs        []kv.KV
-	LastSequence map[uint64]uint64
-	TxnState     shardTxnState
-}
 
 const transferTimeoutPerServer = time.Second
 
-// HTTPShardTransport fetches and deletes shards on another group's servers over HTTP.
-type HTTPShardTransport struct {
+// ShardTransport fetches and deletes shards on another group's servers over HTTP.
+type ShardTransport struct {
 	httpClient *http.Client
 	token      string
 
@@ -41,15 +34,15 @@ type HTTPShardTransport struct {
 	preferred map[string]int
 }
 
-func NewHTTPShardTransport(token string) *HTTPShardTransport {
-	return &HTTPShardTransport{httpClient: &http.Client{Timeout: 5 * time.Second}, token: token, preferred: map[string]int{}}
+func NewShardTransport(token string) *ShardTransport {
+	return &ShardTransport{httpClient: &http.Client{Timeout: 5 * time.Second}, token: token, preferred: map[string]int{}}
 }
 
 func shardURL(server, path string, configNum, shard int) string {
 	return "http://" + server + path + "?config=" + strconv.Itoa(configNum) + "&shard=" + strconv.Itoa(shard)
 }
 
-func (transport *HTTPShardTransport) serversInOrder(servers []string) (string, []string) {
+func (transport *ShardTransport) serversInOrder(servers []string) (string, []string) {
 	key := strings.Join(servers, ",")
 	transport.mu.Lock()
 	start := transport.preferred[key]
@@ -61,7 +54,7 @@ func (transport *HTTPShardTransport) serversInOrder(servers []string) (string, [
 	return key, ordered
 }
 
-func (transport *HTTPShardTransport) prefer(key string, servers []string, server string) {
+func (transport *ShardTransport) prefer(key string, servers []string, server string) {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	transport.preferred[key] = slices.Index(servers, server)
@@ -69,7 +62,7 @@ func (transport *HTTPShardTransport) prefer(key string, servers []string, server
 
 type transferAttempt func(ctx context.Context, server string) error
 
-func (transport *HTTPShardTransport) tryEach(ctx context.Context, servers []string, attempt transferAttempt) error {
+func (transport *ShardTransport) tryEach(ctx context.Context, servers []string, attempt transferAttempt) error {
 	lastErr := errors.New("kvraft: no servers to ask")
 	key, ordered := transport.serversInOrder(servers)
 	for _, server := range ordered {
@@ -88,7 +81,7 @@ func (transport *HTTPShardTransport) tryEach(ctx context.Context, servers []stri
 	return lastErr
 }
 
-func (transport *HTTPShardTransport) post(ctx context.Context, url string) (*http.Response, error) {
+func (transport *ShardTransport) post(ctx context.Context, url string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
 	if err != nil {
 		return nil, err
@@ -98,8 +91,8 @@ func (transport *HTTPShardTransport) post(ctx context.Context, url string) (*htt
 }
 
 // FetchShard asks the servers in turn, each for at most a second, for the shard as it was frozen at configNum.
-func (transport *HTTPShardTransport) FetchShard(ctx context.Context, servers []string, configNum, shard int) (ShardPayload, error) {
-	var payload ShardPayload
+func (transport *ShardTransport) FetchShard(ctx context.Context, servers []string, configNum, shard int) (kvraft.ShardPayload, error) {
+	var payload kvraft.ShardPayload
 	err := transport.tryEach(ctx, servers, func(ctx context.Context, server string) error {
 		response, err := transport.post(ctx, shardURL(server, fetchShardPath, configNum, shard))
 		if err != nil {
@@ -109,14 +102,14 @@ func (transport *HTTPShardTransport) FetchShard(ctx context.Context, servers []s
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("kvraft: fetch shard %d from %s: status %d", shard, server, response.StatusCode)
 		}
-		payload = ShardPayload{}
+		payload = kvraft.ShardPayload{}
 		return gob.NewDecoder(response.Body).Decode(&payload)
 	})
 	return payload, err
 }
 
 // DeleteShard asks the servers until their leader has committed the deletion.
-func (transport *HTTPShardTransport) DeleteShard(ctx context.Context, servers []string, configNum, shard int) error {
+func (transport *ShardTransport) DeleteShard(ctx context.Context, servers []string, configNum, shard int) error {
 	return transport.tryEach(ctx, servers, func(ctx context.Context, server string) error {
 		response, err := transport.post(ctx, shardURL(server, deleteShardPath, configNum, shard))
 		if err != nil {
@@ -130,10 +123,8 @@ func (transport *HTTPShardTransport) DeleteShard(ctx context.Context, servers []
 	})
 }
 
-func (server *Server) internalTokenValid(request *http.Request) bool {
-	expected := server.options.InternalToken
-	given := request.Header.Get(InternalTokenHeader)
-	return expected != "" && subtle.ConstantTimeCompare([]byte(given), []byte(expected)) == 1
+func internalTokenValid(server *kvraft.Server, request *http.Request) bool {
+	return server.InternalTokenValid(request.Header.Get(InternalTokenHeader))
 }
 
 func shardRequestNumbers(request *http.Request) (configNum, shard int, err error) {
@@ -141,15 +132,15 @@ func shardRequestNumbers(request *http.Request) (configNum, shard int, err error
 		return 0, 0, err
 	}
 	shard, err = strconv.Atoi(request.URL.Query().Get("shard"))
-	if err == nil && (shard < 0 || shard >= len(groupState{}.Status)) {
+	if err == nil && (shard < 0 || shard >= shardctrl.NumShards) {
 		err = fmt.Errorf("shard %d out of range", shard)
 	}
 	return configNum, shard, err
 }
 
-func registerShardHandlers(mux *http.ServeMux, server *Server) {
+func registerShardHandlers(mux *http.ServeMux, server *kvraft.Server) {
 	mux.HandleFunc("POST "+fetchShardPath, func(response http.ResponseWriter, request *http.Request) {
-		if !server.internalTokenValid(request) {
+		if !internalTokenValid(server, request) {
 			http.Error(response, "missing or wrong internal token", http.StatusForbidden)
 			return
 		}
@@ -158,7 +149,7 @@ func registerShardHandlers(mux *http.ServeMux, server *Server) {
 			http.Error(response, err.Error(), http.StatusBadRequest)
 			return
 		}
-		payload, err := server.shardForTransfer(configNum, shard)
+		payload, err := server.ShardForTransfer(configNum, shard)
 		if err != nil {
 			http.Error(response, err.Error(), http.StatusConflict)
 			return
@@ -171,7 +162,7 @@ func registerShardHandlers(mux *http.ServeMux, server *Server) {
 		response.Write(buffer.Bytes())
 	})
 	mux.HandleFunc("POST "+deleteShardPath, func(response http.ResponseWriter, request *http.Request) {
-		if !server.internalTokenValid(request) {
+		if !internalTokenValid(server, request) {
 			http.Error(response, "missing or wrong internal token", http.StatusForbidden)
 			return
 		}
@@ -180,11 +171,11 @@ func registerShardHandlers(mux *http.ServeMux, server *Server) {
 			http.Error(response, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_, err = server.submit(request.Context(), Command{Operation: OperationDeleteShard, ConfigNum: configNum, Shard: shard})
+		_, err = server.Submit(request.Context(), kvraft.Command{Operation: kvraft.OperationDeleteShard, ConfigNum: configNum, Shard: shard})
 		switch {
 		case err == nil:
 			response.WriteHeader(http.StatusNoContent)
-		case errors.Is(err, ErrNotLeader):
+		case errors.Is(err, kvraft.ErrNotLeader):
 			http.Error(response, err.Error(), http.StatusMisdirectedRequest)
 		default:
 			http.Error(response, err.Error(), http.StatusConflict)

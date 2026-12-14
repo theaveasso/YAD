@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"context"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -53,8 +54,8 @@ func runRemoteWorkload(t *testing.T, cluster *httpCluster, duration time.Duratio
 	for clientNumber := range 4 {
 		shuffled := append([]string(nil), addresses...)
 		rand.Shuffle(len(shuffled), func(first, second int) { shuffled[first], shuffled[second] = shuffled[second], shuffled[first] })
-		store := NewRemoteStore(shuffled)
-		store.retryFor = time.Second
+		store := kvclient.NewRemoteStore(shuffled)
+		store.RetryFor = time.Second
 		group.Add(1)
 		go func() {
 			defer group.Done()

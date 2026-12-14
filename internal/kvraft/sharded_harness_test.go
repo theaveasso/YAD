@@ -146,12 +146,15 @@ func (cluster *shardedCluster) start(group *shardedGroup, id int) {
 	if options.InternalToken == "" {
 		options.InternalToken = testInternalToken
 	}
+	if options.ShardTransport == nil {
+		options.ShardTransport = httpForTest.newShardTransport(options.InternalToken)
+	}
 	store := memstore.New()
 	if cluster.keepStores && group.stores[id] != nil {
 		store = group.stores[id]
 	}
 	server := NewServer(node, store, applyCh, group.persisters[id], options)
-	handler := NewHTTPHandler(server, id, group.peerHTTP)
+	handler := httpForTest.newHandler(server, id, group.peerHTTP)
 	group.mu.Lock()
 	group.nodes[id], group.servers[id], group.stores[id], group.handlers[id] = node, server, store, handler
 	group.mu.Unlock()

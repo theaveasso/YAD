@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvclient"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +19,7 @@ import (
 func rangedBooking(snapshot, clientID uint64) Command {
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: snapshot, Isolation: IsolationSerializable, ClientID: clientID, Sequence: 1,
 		ReadRanges: []KeyRange{bookings()}, Writes: []TxnWrite{{Key: []byte(tagged + "booking/kim"), Value: []byte("x")}}}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	return command
 }
 
@@ -49,7 +51,7 @@ func TestRangedCommitIsRefusedBeforeTheLogUntilEveryReplicaHasTheProtocol(t *tes
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	value, err := leader.submit(ctx, rangedBooking(0, 24))
+	value, err := leader.Submit(ctx, rangedBooking(0, 24))
 	if err != nil || !json.Valid(value) {
 		t.Fatalf("submit: %s, %v", value, err)
 	}
@@ -77,7 +79,7 @@ func TestProtocolIsRaisedOnceEveryPeerSpeaksIt(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	cluster.handlers[0].ServeHTTP(recorder, httptest.NewRequest("GET", "/status", nil))
-	var status Status
+	var status wire.Status
 	if err := json.Unmarshal(recorder.Body.Bytes(), &status); err != nil || status.Protocol != raft.ProtocolLevel {
 		t.Fatalf("/status = %s, want protocol %d", recorder.Body.String(), raft.ProtocolLevel)
 	}
@@ -101,7 +103,7 @@ func (server *Server) protocol() int {
 	return server.state.Protocol
 }
 
-func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *RemoteStore {
+func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *kvclient.RemoteStore {
 	shard := shardctrl.ShardOf([]byte("{room}"))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /txn/begin", func(response http.ResponseWriter, request *http.Request) {
@@ -120,8 +122,8 @@ func fakeTxnServer(t *testing.T, withRangedRoute bool, commitPaths *[]string) *R
 	}
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	store := NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
-	store.retryFor = 300 * time.Millisecond
+	store := kvclient.NewRemoteStore([]string{strings.TrimPrefix(server.URL, "http://")})
+	store.RetryFor = 300 * time.Millisecond
 	return store
 }
 

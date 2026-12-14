@@ -2,7 +2,8 @@ package kvraft
 
 import (
 	"context"
-	"errors"
+	"github.com/theaveasso/YAD/internal/shardctrl"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"math/rand/v2"
 	"sync"
@@ -14,8 +15,8 @@ import (
 )
 
 var (
-	ErrNotLeader = errors.New("kvraft: not the leader")
-	ErrTimeout   = errors.New("kvraft: timed out waiting for commit")
+	ErrNotLeader = wire.ErrNotLeader
+	ErrTimeout   = wire.ErrTimeout
 )
 
 const commitTimeout = 2 * time.Second
@@ -97,7 +98,8 @@ type Server struct {
 	waiters map[int]chan applyResult
 
 	stopMigration chan struct{}
-	stopGC        chan struct{}
+	stopLoops     chan struct{}
+	loops         sync.WaitGroup
 	closeOnce     sync.Once
 }
 
@@ -134,34 +136,41 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
-			server.options.ShardTransport = NewHTTPShardTransport(server.options.InternalToken)
+			panic("kvraft: a server with a Controller needs a ShardTransport to move shards")
 		}
 	}
-	server.stopGC = make(chan struct{})
-	go server.runVersionGC(server.stopGC)
-	go server.runFeedTrim(server.stopGC)
-	go server.runProtocolGate(server.stopGC)
-	go server.runFreezeExpiry(server.stopGC)
+	server.stopLoops = make(chan struct{})
+	server.loops.Go(func() { server.runVersionGC(server.stopLoops) })
+	server.loops.Go(func() { server.runFeedTrim(server.stopLoops) })
+	server.loops.Go(func() { server.runProtocolGate(server.stopLoops) })
+	server.loops.Go(func() { server.runFreezeExpiry(server.stopLoops) })
 	if options.Controller != nil {
 		server.stopMigration = make(chan struct{})
-		go server.runMigration(server.stopMigration)
+		server.loops.Go(func() { server.runMigration(server.stopMigration) })
 	}
-	go func() {
-		for message := range applyCh {
-			server.applyMessage(message)
+	server.loops.Go(func() {
+		for {
+			select {
+			case <-server.stopLoops:
+				return
+			case message := <-applyCh:
+				server.applyMessage(message)
+			}
 		}
-	}()
+	})
 	return server
 }
 
-// Close stops the shard migration and version GC loops; the Raft node is stopped by its owner.
+// Close stops applying the Raft log and every background loop, and returns once none of them can touch the
+// store, so the owner may close it next; the Raft node is stopped by its owner.
 func (server *Server) Close() {
 	server.closeOnce.Do(func() {
-		close(server.stopGC)
+		close(server.stopLoops)
 		if server.stopMigration != nil {
 			close(server.stopMigration)
 		}
 	})
+	server.loops.Wait()
 }
 
 func (server *Server) IsLeader() bool {
@@ -198,7 +207,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 			return nil, ErrRangesNotEnabled
 		}
 	}
-	if !validReadMode(command.Read) {
+	if !ValidReadMode(command.Read) {
 		return nil, errBadReadMode
 	}
 	if command.Operation == OperationChanges || command.Operation == OperationChangesSnapshot {
@@ -207,7 +216,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationHoldSnapshot {
 		command.ProposedAt = time.Now().UnixNano()
 	}
-	shard := commandShard(command)
+	shard := CommandShard(command)
 	if command.Operation == OperationTxnScan {
 		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.readScan(command) })
 	}
@@ -225,7 +234,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationGet {
 		return server.linearizableGet(ctx, command)
 	}
-	return server.submit(ctx, command)
+	return server.Submit(ctx, command)
 }
 
 func (server *Server) serves(shard int) bool {
@@ -234,7 +243,8 @@ func (server *Server) serves(shard int) bool {
 	return server.state.serves(shard)
 }
 
-func (server *Server) submit(ctx context.Context, command Command) ([]byte, error) {
+// Submit proposes command through Raft and waits until it is applied, skipping the leader and shard checks Execute makes.
+func (server *Server) Submit(ctx context.Context, command Command) ([]byte, error) {
 	command.RequestID = rand.Uint64()
 	encoded, err := encodeCommand(command)
 	if err != nil {
@@ -341,4 +351,13 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 	}
 	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
+}
+
+// CommandShard is the shard a command acts on: the one it names, or the one its key hashes to.
+func CommandShard(command Command) int {
+	switch command.Operation {
+	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot, OperationTxnScan:
+		return command.Shard
+	}
+	return shardctrl.ShardOf(command.Key)
 }

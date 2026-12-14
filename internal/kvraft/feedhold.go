@@ -2,20 +2,17 @@ package kvraft
 
 import (
 	"encoding/json"
+	"github.com/theaveasso/YAD/internal/wire"
 	"math"
 )
 
-// HoldResult is the position a resync reads at; the watermark stays at or below it while the hold lasts.
-type HoldResult struct {
-	Shard int    `json:"shard"`
-	At    uint64 `json:"at"`
-}
+type HoldResult = wire.HoldResult
 
 func (server *Server) applyHold(command Command) applyResult {
 	result := applyResult{requestID: command.RequestID}
 	shard := command.Shard
 	if shard < 0 || shard >= len(server.state.Txn) || command.ClientID == 0 {
-		result.err = errBadFeedRequest
+		result.err = wire.ErrBadFeedRequest
 		return result
 	}
 	if !server.state.serves(shard) {

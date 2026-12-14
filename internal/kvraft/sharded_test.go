@@ -3,6 +3,8 @@ package kvraft
 import (
 	"context"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,7 +16,7 @@ import (
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
-func writeShardedKeys(t *testing.T, store *RemoteStore, count int) map[string]string {
+func writeShardedKeys(t *testing.T, store *kvclient.RemoteStore, count int) map[string]string {
 	t.Helper()
 	written := map[string]string{}
 	for index := range count {
@@ -27,7 +29,7 @@ func writeShardedKeys(t *testing.T, store *RemoteStore, count int) map[string]st
 	return written
 }
 
-func expectShardedKeys(t *testing.T, store *RemoteStore, written map[string]string) {
+func expectShardedKeys(t *testing.T, store *kvclient.RemoteStore, written map[string]string) {
 	t.Helper()
 	for key, want := range written {
 		got, err := store.Get([]byte(key))
@@ -67,7 +69,7 @@ func TestShardsMoveWhenGroupJoins(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 8000})
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(first.addresses)
+	store := kvclient.NewRemoteStore(first.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 60)
 
@@ -76,7 +78,7 @@ func TestShardsMoveWhenGroupJoins(t *testing.T) {
 	if len(shardsOf(config, 1)) != 6 || len(shardsOf(config, 2)) != 6 {
 		t.Fatalf("config %d: %v, want 6 shards per group", config.Num, config.Shards)
 	}
-	throughSecond := NewRemoteStore(second.addresses)
+	throughSecond := kvclient.NewRemoteStore(second.addresses)
 	defer throughSecond.Close()
 	expectShardedKeys(t, throughSecond, written)
 	waitForNoKeys(t, first, shardsOf(config, 2))
@@ -106,9 +108,9 @@ func TestForwardedRequestToTheWrongGroupGets409(t *testing.T) {
 	config := cluster.waitSettled(10 * time.Second)
 	key := keyInShard(shardsOf(config, 2)[0])
 	leader := first.leader()
-	status, _, header := send(t, "GET", "http://"+first.addresses[leader]+"/kv/"+string(key), "", map[string]string{ForwardedHeader: "1"})
-	if status != http.StatusConflict || header.Get(ConfigHeader) != strconv.Itoa(config.Num) {
-		t.Fatalf("forwarded GET of a group 2 key on group 1's leader: %d, config header %q; want 409 and %d", status, header.Get(ConfigHeader), config.Num)
+	status, _, header := send(t, "GET", "http://"+first.addresses[leader]+"/kv/"+string(key), "", map[string]string{wire.ForwardedHeader: "1"})
+	if status != http.StatusConflict || header.Get(wire.ConfigHeader) != strconv.Itoa(config.Num) {
+		t.Fatalf("forwarded GET of a group 2 key on group 1's leader: %d, config header %q; want 409 and %d", status, header.Get(wire.ConfigHeader), config.Num)
 	}
 }
 
@@ -129,7 +131,7 @@ func runShardedWorkload(t *testing.T, cluster *shardedCluster, addresses []strin
 		reconfigure(ctx)
 	}()
 	for clientNumber := range 4 {
-		store := NewRemoteStore(addresses)
+		store := kvclient.NewRemoteStore(addresses)
 		store.ReadMode = readModes[clientNumber%len(readModes)]
 		running.Add(1)
 		go func() {
@@ -199,7 +201,7 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 	cluster := newShardedCluster(t, ServerOptions{MaxRaftStateBytes: 2000})
 	first := cluster.addGroup(1)
 	cluster.waitSettled(10 * time.Second)
-	store := NewRemoteStore(first.addresses)
+	store := kvclient.NewRemoteStore(first.addresses)
 	defer store.Close()
 	written := writeShardedKeys(t, store, 80)
 
@@ -230,8 +232,8 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 func sendAs(t *testing.T, method, address, key, value string, clientID, sequence int) (int, string) {
 	t.Helper()
 	status, body, _ := send(t, method, "http://"+address+"/kv/"+key, value, map[string]string{
-		ClientIDHeader: strconv.Itoa(clientID),
-		SequenceHeader: strconv.Itoa(sequence),
+		wire.ClientIDHeader: strconv.Itoa(clientID),
+		wire.SequenceHeader: strconv.Itoa(sequence),
 	})
 	return status, strings.TrimSpace(body)
 }

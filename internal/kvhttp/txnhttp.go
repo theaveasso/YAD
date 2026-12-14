@@ -1,7 +1,9 @@
-package kvraft
+package kvhttp
 
 import (
 	"encoding/json"
+	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/url"
 	"strconv"
 
@@ -10,9 +12,9 @@ import (
 
 const txnCommitted = "committed"
 
-func snapshotGetCommand(command Command, query url.Values) (Command, error) {
+func snapshotGetCommand(command kvraft.Command, query url.Values) (kvraft.Command, error) {
 	var err error
-	command.Operation = OperationSnapshotGet
+	command.Operation = kvraft.OperationSnapshotGet
 	if command.Shard, err = strconv.Atoi(query.Get("shard")); err != nil {
 		return command, err
 	}
@@ -20,23 +22,23 @@ func snapshotGetCommand(command Command, query url.Values) (Command, error) {
 	return command, err
 }
 
-func txnScanCommand(command Command, query url.Values) (Command, error) {
+func txnScanCommand(command kvraft.Command, query url.Values) (kvraft.Command, error) {
 	command, err := snapshotGetCommand(command, query)
 	if err != nil {
 		return command, err
 	}
 	if command.Shard < 0 || command.Shard >= shardctrl.NumShards {
-		return command, ErrBadRange
+		return command, kvraft.ErrBadRange
 	}
-	command.Operation = OperationTxnScan
+	command.Operation = kvraft.OperationTxnScan
 	command.Key, command.End = []byte(query.Get("start")), []byte(query.Get("end"))
-	limit, err := uintParameter(query, "limit", maxChangesPerRead)
-	command.Limit = int(min(limit, maxChangesPerRead))
+	limit, err := uintParameter(query, "limit", wire.MaxChangesPerRead)
+	command.Limit = int(min(limit, wire.MaxChangesPerRead))
 	return command, err
 }
 
-func commitCommand(command Command, body []byte) (Command, error) {
-	var request commitRequest
+func commitCommand(command kvraft.Command, body []byte) (kvraft.Command, error) {
+	var request wire.CommitRequest
 	if err := json.Unmarshal(body, &request); err != nil {
 		return command, err
 	}
@@ -46,14 +48,14 @@ func commitCommand(command Command, body []byte) (Command, error) {
 		command.Reads = append(command.Reads, []byte(key))
 	}
 	for _, write := range request.Writes {
-		command.Writes = append(command.Writes, TxnWrite{Key: []byte(write.Key), Value: []byte(write.Value), Delete: write.Delete})
+		command.Writes = append(command.Writes, kvraft.TxnWrite{Key: []byte(write.Key), Value: []byte(write.Value), Delete: write.Delete})
 	}
-	command.Key = routingKey(command)
+	command.Key = kvraft.RoutingKey(command)
 	return command, nil
 }
 
 func txnOutcomeOf(body []byte) string {
-	var outcome CommitOutcome
+	var outcome kvraft.CommitOutcome
 	if json.Unmarshal(body, &outcome) != nil {
 		return ""
 	}

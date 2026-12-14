@@ -6,25 +6,24 @@ import (
 
 	"github.com/theaveasso/YAD/internal/kv"
 	"github.com/theaveasso/YAD/internal/shardctrl"
+	"github.com/theaveasso/YAD/internal/wire"
 )
 
-// Isolation is how strictly a transaction's commit is checked.
-type Isolation string
+type Isolation = wire.Isolation
 
 const (
-	IsolationSnapshot     Isolation = "snapshot"
-	IsolationSerializable Isolation = "serializable"
+	IsolationSnapshot     = wire.IsolationSnapshot
+	IsolationSerializable = wire.IsolationSerializable
 )
 
 const (
-	AbortWriteConflict   = "write_conflict"
-	AbortReadConflict    = "read_conflict"
-	AbortSnapshotTooOld  = "snapshot_too_old"
-	AbortInvalidSnapshot = "invalid_snapshot"
-
-	AbortReadRangeConflict = "read_range_conflict"
-	AbortValidationTooLong = "validation_too_long"
-	AbortRangesNotEnabled  = "ranges_not_enabled"
+	AbortWriteConflict     = wire.AbortWriteConflict
+	AbortReadConflict      = wire.AbortReadConflict
+	AbortSnapshotTooOld    = wire.AbortSnapshotTooOld
+	AbortInvalidSnapshot   = wire.AbortInvalidSnapshot
+	AbortReadRangeConflict = wire.AbortReadRangeConflict
+	AbortValidationTooLong = wire.AbortValidationTooLong
+	AbortRangesNotEnabled  = wire.AbortRangesNotEnabled
 )
 
 const (
@@ -34,14 +33,14 @@ const (
 )
 
 var (
-	ErrCrossShard         = errors.New("kvraft: a transaction's keys must all be in its snapshot's shard")
-	ErrBadCommit          = errors.New("kvraft: a commit needs a valid shard, 1 to 4096 writes, at most 4096 reads and 256 ranges, isolation snapshot or serializable, and a client ID")
+	ErrCrossShard         = wire.ErrCrossShard
+	ErrBadCommit          = wire.ErrBadCommit
 	ErrSnapshotAhead      = errors.New("kvraft: this node has not applied that snapshot yet")
-	ErrSnapshotTooOld     = errors.New("kvraft: snapshot too old, its versions were vacuumed")
-	ErrIsolationTooWeak   = errors.New("kvraft: this cluster only accepts serializable commits (--min-isolation serializable)")
+	ErrSnapshotTooOld     = wire.ErrSnapshotTooOld
+	ErrIsolationTooWeak   = wire.ErrIsolationTooWeak
 	ErrRangesNotEnabled   = errors.New("kvraft: this group does not take ranged commits yet: a replica may run an older YAD")
-	ErrRangesNotSupported = errors.New("kvraft: the server is an older YAD without ranged commits; nothing was committed")
-	ErrBadRange           = errors.New("kvraft: a range must start with a complete {tag} and end after its start, at most at the end of that tag")
+	ErrRangesNotSupported = wire.ErrRangesNotSupported
+	ErrBadRange           = wire.ErrBadRange
 	errStaleRequest       = errors.New("kvraft: a newer request from this client was already applied")
 )
 
@@ -52,21 +51,13 @@ type TxnWrite struct {
 	Delete bool
 }
 
-// BeginResult is a transaction's snapshot: the shard it lives in and the shard clock it reads at.
-type BeginResult struct {
-	Shard    int    `json:"shard"`
-	Snapshot uint64 `json:"snapshot"`
-}
+type (
+	BeginResult   = wire.BeginResult
+	CommitOutcome = wire.CommitOutcome
+)
 
-// CommitOutcome is what a commit did; Reason says why it aborted.
-type CommitOutcome struct {
-	Sequence  uint64 `json:"-"`
-	Committed bool   `json:"committed"`
-	CommitTs  uint64 `json:"commitTs,omitempty"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-func routingKey(command Command) []byte {
+// RoutingKey is the key that decides which shard, and so which group, a transaction command goes to.
+func RoutingKey(command Command) []byte {
 	if len(command.Writes) > 0 {
 		return command.Writes[0].Key
 	}
@@ -98,7 +89,7 @@ func checkSingleShard(command Command) error {
 		}
 	}
 	for _, keyRange := range command.ReadRanges {
-		if !keyRange.valid() {
+		if !keyRange.Valid() {
 			return ErrBadCommit
 		}
 		if shardctrl.ShardOf(keyRange.Start) != command.Shard {
@@ -231,7 +222,7 @@ func (server *Server) snapshotGet(command Command) ([]byte, error) {
 
 func (server *Server) snapshotScan(command Command) (SnapshotPage, error) {
 	keyRange := KeyRange{Start: command.Key, End: command.End}
-	if !keyRange.valid() {
+	if !keyRange.Valid() {
 		return SnapshotPage{}, ErrBadRange
 	}
 	shard := command.Shard

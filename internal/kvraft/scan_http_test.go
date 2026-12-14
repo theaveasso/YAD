@@ -1,7 +1,11 @@
 package kvraft
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -37,8 +41,8 @@ func TestScanSeesItsOwnWrites(t *testing.T) {
 	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=mine slot/d=new" {
 		t.Fatalf("scan = %q", got)
 	}
-	if len(txn.ranges) != 1 || string(txn.ranges[0].Start) != "{room}slot/" || string(txn.ranges[0].End) != "{room}slot0" {
-		t.Fatalf("recorded ranges %q, want the whole prefix", txn.ranges)
+	if len(txn.Ranges()) != 1 || string(txn.Ranges()[0].Start) != "{room}slot/" || string(txn.Ranges()[0].End) != "{room}slot0" {
+		t.Fatalf("recorded ranges %q, want the whole prefix", txn.Ranges())
 	}
 	if _, err := txn.ScanPrefix([]byte("slot/"), 0); !errors.Is(err, ErrBadRange) {
 		t.Fatalf("untagged scan: %v, want ErrBadRange", err)
@@ -62,8 +66,8 @@ func TestTruncatedScanCoversOnlyWhatItReturned(t *testing.T) {
 	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=stored" {
 		t.Fatalf("scan = %q", got)
 	}
-	if len(txn.ranges) != 1 || string(txn.ranges[0].End) != "{room}slot/b\x00" {
-		t.Fatalf("recorded ranges %q, want [slot/, slot/b\\x00)", txn.ranges)
+	if len(txn.Ranges()) != 1 || string(txn.Ranges()[0].End) != "{room}slot/b\x00" {
+		t.Fatalf("recorded ranges %q, want [slot/, slot/b\\x00)", txn.Ranges())
 	}
 	store.Put([]byte("{room}slot/c"), []byte("changed past the scanned part"))
 	txn.Put([]byte("{room}decision"), []byte("x"))
@@ -77,8 +81,8 @@ func TestTruncatedScanCoversOnlyWhatItReturned(t *testing.T) {
 	if got := scannedKeys(pairs); got != "slot/0=mine slot/a=stored" {
 		t.Fatalf("scan with an own write = %q", got)
 	}
-	if string(own.ranges[0].End) != "{room}slot/a\x00" {
-		t.Fatalf("covered end %q, want slot/a\\x00", own.ranges[0].End)
+	if string(own.Ranges()[0].End) != "{room}slot/a\x00" {
+		t.Fatalf("covered end %q, want slot/a\\x00", own.Ranges()[0].End)
 	}
 	store.Put([]byte("{room}slot/a"), []byte("changed inside the scanned part"))
 	own.Put([]byte("{room}decision"), []byte("y"))
@@ -148,7 +152,7 @@ func TestRangeCheckMetrics(t *testing.T) {
 func TestScanWithoutALimitReadsEveryPage(t *testing.T) {
 	cluster := newHTTPCluster(t)
 	store := remoteStoreFor(cluster, cluster.leader())
-	store.scanPage = 2
+	store.ScanPage = 2
 	for _, key := range []string{"a", "b", "c", "d", "e"} {
 		store.Put([]byte("{room}slot/"+key), []byte("stored"))
 	}
@@ -160,8 +164,8 @@ func TestScanWithoutALimitReadsEveryPage(t *testing.T) {
 	if got := scannedKeys(pairs); got != "slot/a=stored slot/b=stored slot/c=stored slot/d=stored slot/e=stored" {
 		t.Fatalf("scan without a limit over pages of 2 = %q, want all five", got)
 	}
-	if len(txn.ranges) != 1 || string(txn.ranges[0].End) != "{room}slot0" {
-		t.Fatalf("recorded ranges %q, want the whole prefix", txn.ranges)
+	if len(txn.Ranges()) != 1 || string(txn.Ranges()[0].End) != "{room}slot0" {
+		t.Fatalf("recorded ranges %q, want the whole prefix", txn.Ranges())
 	}
 }
 
@@ -192,7 +196,7 @@ func TestScanFillsItsLimitPastOwnDeletes(t *testing.T) {
 func TestScanStopsWhenAFullPageEndsAtTheRangeEnd(t *testing.T) {
 	cluster := newHTTPCluster(t)
 	store := remoteStoreFor(cluster, cluster.leader())
-	store.scanPage = 2
+	store.ScanPage = 2
 	for _, key := range []string{"a", "b", "c"} {
 		store.Put([]byte("{room}slot/"+key), []byte("stored"))
 	}
@@ -216,8 +220,8 @@ func TestScanFollowsMoreWhenTheServerPageIsSmaller(t *testing.T) {
 	}
 	limited, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
 	pairs, _ = limited.ScanPrefix([]byte("{room}slot/"), 3)
-	if scannedKeys(pairs) != "slot/a=stored slot/b=stored slot/c=stored" || string(limited.ranges[0].End) != "{room}slot/c\x00" {
-		t.Fatalf("limit 3 through pages of 2 = %q covering up to %q", scannedKeys(pairs), limited.ranges[0].End)
+	if scannedKeys(pairs) != "slot/a=stored slot/b=stored slot/c=stored" || string(limited.Ranges()[0].End) != "{room}slot/c\x00" {
+		t.Fatalf("limit 3 through pages of 2 = %q covering up to %q", scannedKeys(pairs), limited.Ranges()[0].End)
 	}
 }
 
@@ -225,12 +229,22 @@ func TestOversizedCommitIsA400(t *testing.T) {
 	cluster := newHTTPCluster(t)
 	store := remoteStoreFor(cluster, cluster.followerID())
 	txn, _ := store.Begin([]byte("{room}x"), IsolationSerializable)
+	started := txn.Snapshot()
+	request := wire.CommitRequest{Shard: started.Shard, Snapshot: started.Snapshot, Isolation: IsolationSerializable, Writes: []wire.CommitWrite{{Key: "{room}x", Value: "1"}}}
 	for range maxCommitRanges + 1 {
-		txn.ranges = append(txn.ranges, PrefixRange([]byte("{room}slot/")))
+		request.Ranges = append(request.Ranges, PrefixRange([]byte("{room}slot/")))
 	}
-	txn.Put([]byte("{room}x"), []byte("1"))
-	if _, err := txn.Commit(); !errors.Is(err, ErrBadCommit) {
-		t.Fatalf("commit with %d ranges: %v, want ErrBadCommit (400)", maxCommitRanges+1, err)
+	body, _ := json.Marshal(request)
+	post, _ := http.NewRequest(http.MethodPost, cluster.urls[cluster.followerID()]+"/txn/commit", bytes.NewReader(body))
+	post.Header.Set(wire.ClientIDHeader, "77")
+	post.Header.Set(wire.SequenceHeader, "1")
+	response, err := http.DefaultClient.Do(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("commit with %d ranges: status %d, want 400", maxCommitRanges+1, response.StatusCode)
 	}
 	if _, err := store.Get([]byte("{room}x")); !errors.Is(err, kv.ErrNotFound) {
 		t.Fatalf("x after the refused commit: %v, want not found", err)

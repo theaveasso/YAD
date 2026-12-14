@@ -77,7 +77,7 @@ func TestUnreachableLeaderIsCountedAsForwardFailed(t *testing.T) {
 	}
 	deadAddress := closed.Addr().String()
 	closed.Close()
-	handler := NewHTTPHandler(cluster.currentServers()[followerID], followerID, map[int]string{leaderID: deadAddress})
+	handler := httpForTest.newHandler(cluster.currentServers()[followerID], followerID, map[int]string{leaderID: deadAddress})
 
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest("PUT", "/kv/color", strings.NewReader("blue")))

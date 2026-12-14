@@ -1,8 +1,9 @@
-package kvraft
+package kvhttp
 
 import (
 	"encoding/base64"
-	"errors"
+	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/url"
 	"strconv"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 const maxConsumerNameLength = 64
 
-var errBadFeedRequest = errors.New("kvraft: a change-feed request needs a shard 0..11, numeric after/at/limit/wait, a consumer name of letters, digits, '-', '_' or '.', and (to hold a snapshot) an X-Client-Id")
+var errBadFeedRequest = wire.ErrBadFeedRequest
 
 func validConsumerName(name string) bool {
 	if len(name) > maxConsumerNameLength {
@@ -34,37 +35,29 @@ func uintParameter(query url.Values, name string, fallback uint64) (uint64, erro
 	return strconv.ParseUint(query.Get(name), 10, 64)
 }
 
-func feedCommand(command Command, shardText string, query url.Values) (Command, error) {
+func feedCommand(command kvraft.Command, shardText string, query url.Values) (kvraft.Command, error) {
 	shard, err := strconv.Atoi(shardText)
 	if err != nil || shard < 0 || shard >= shardctrl.NumShards || !validConsumerName(query.Get("consumer")) {
 		return command, errBadFeedRequest
 	}
 	command.Shard, command.Consumer = shard, query.Get("consumer")
-	limit, limitErr := uintParameter(query, "limit", maxChangesPerRead)
-	command.Limit = int(min(limit, maxChangesPerRead))
+	limit, limitErr := uintParameter(query, "limit", wire.MaxChangesPerRead)
+	command.Limit = int(min(limit, wire.MaxChangesPerRead))
 	var afterErr, atErr, waitErr error
 	switch command.Operation {
-	case OperationChangesSnapshot:
+	case kvraft.OperationChangesSnapshot:
 		command.Key, afterErr = base64.RawURLEncoding.DecodeString(query.Get("after"))
-		command.Snapshot, atErr = uintParameter(query, "at", latestPosition)
-	case OperationHoldSnapshot:
-		command.Snapshot, atErr = uintParameter(query, "at", latestPosition)
+		command.Snapshot, atErr = uintParameter(query, "at", wire.LatestPosition)
+	case kvraft.OperationHoldSnapshot:
+		command.Snapshot, atErr = uintParameter(query, "at", wire.LatestPosition)
 		command.Release = query.Get("release") == "1"
 	default:
 		command.After, afterErr = uintParameter(query, "after", 0)
-		waitMilliseconds, err := uintParameter(query, "wait", uint64(maxChangesWait/time.Millisecond))
-		command.Wait, waitErr = time.Duration(min(waitMilliseconds, uint64(maxChangesWait/time.Millisecond)))*time.Millisecond, err
+		waitMilliseconds, err := uintParameter(query, "wait", uint64(wire.MaxChangesWait/time.Millisecond))
+		command.Wait, waitErr = time.Duration(min(waitMilliseconds, uint64(wire.MaxChangesWait/time.Millisecond)))*time.Millisecond, err
 	}
 	if limitErr != nil || afterErr != nil || atErr != nil || waitErr != nil {
 		return command, errBadFeedRequest
 	}
 	return command, nil
-}
-
-func commandShard(command Command) int {
-	switch command.Operation {
-	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot, OperationTxnScan:
-		return command.Shard
-	}
-	return shardctrl.ShardOf(command.Key)
 }

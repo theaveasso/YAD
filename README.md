@@ -7,11 +7,44 @@ checked by tests that inject faults. Standard library only.
 ## Try it
 
 ```sh
+go run ./examples/transactions   # a 3-node cluster in this process, 8 writers moving money, the total still adds up
+```
+
+Or three containers, then kill one:
+
+```sh
 docker compose up -d --build
 curl -X PUT localhost:8000/kv/color -d blue
 docker compose kill node0        # kill a node: the other two elect a leader
 curl localhost:8001/kv/color     # blue
 ```
+
+## Use it from Go
+
+```go
+db, err := client.Dial("localhost:8000,localhost:8001,localhost:8002")
+err = db.Update(ctx, func(txn *client.Txn) error {
+    seats, err := txn.Get("{flight}LH400/seats")
+    if err != nil {
+        return err
+    }
+    left, _ := strconv.Atoi(string(seats))
+    if left == 0 {
+        return errSoldOut                  // nothing is committed
+    }
+    return txn.Put("{flight}LH400/seats", []byte(strconv.Itoa(left-1)))
+})                                         // run again if another booking got there first
+```
+
+| Example | What it shows |
+|---|---|
+| [`basics`](examples/basics/main.go) | Put, get, delete and a prefix scan |
+| [`transactions`](examples/transactions/main.go) | Concurrent transfers; conflicts retried, no money created or lost |
+| [`batch`](examples/batch/main.go) | A job that counts over a snapshot while writers carry on |
+| [`stream`](examples/stream/main.go) | A derived view kept in step through the change feed |
+
+Each runs with `go run ./examples/<name>` against a cluster in the same process, or `-addr` for a running one.
+Keys that share a `{tag}` live in one shard: they can be scanned together and changed in one transaction.
 
 ## DDIA, idea by idea
 

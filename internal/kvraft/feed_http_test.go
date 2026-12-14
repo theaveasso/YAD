@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"io"
 	"net/http"
 	"strconv"
@@ -119,7 +120,7 @@ func TestChangesBadRequests(t *testing.T) {
 	}
 }
 
-func followAll(ctx context.Context, store *RemoteStore, view FeedHandler, fromSnapshot bool, failures chan<- error) *sync.WaitGroup {
+func followAll(ctx context.Context, store *kvclient.RemoteStore, view kvclient.FeedHandler, fromSnapshot bool, failures chan<- error) *sync.WaitGroup {
 	var running sync.WaitGroup
 	for shard := range shardctrl.NumShards {
 		running.Add(1)
@@ -134,7 +135,7 @@ func followAll(ctx context.Context, store *RemoteStore, view FeedHandler, fromSn
 	return &running
 }
 
-func waitCaughtUp(t *testing.T, store *RemoteStore, view *mapView, shards []int) {
+func waitCaughtUp(t *testing.T, store *kvclient.RemoteStore, view *mapView, shards []int) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for _, shard := range shards {
@@ -151,7 +152,7 @@ func waitCaughtUp(t *testing.T, store *RemoteStore, view *mapView, shards []int)
 	}
 }
 
-func expectViewMatches(t *testing.T, store *RemoteStore, view *mapView, keys []string) {
+func expectViewMatches(t *testing.T, store *kvclient.RemoteStore, view *mapView, keys []string) {
 	t.Helper()
 	for _, key := range keys {
 		want, err := store.Get([]byte(key))
@@ -310,7 +311,7 @@ func TestBinaryKeysAndValuesSurviveTheFeedAndASnapshot(t *testing.T) {
 			t.Fatalf("event %d = %q = %q, want %q", index, write.Key, write.Value, binaryKeys[index])
 		}
 	}
-	store.snapshotPageSize = 1
+	store.SnapshotPageSize = 1
 	at, pairs, err := store.SnapshotShard(taggedShard())
 	if err != nil || at != 3 || len(pairs) != 3 {
 		t.Fatalf("snapshot at %d = %+v, %v; want all 3 keys at 3", at, pairs, err)

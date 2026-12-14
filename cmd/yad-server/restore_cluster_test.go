@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/objectstore/s3fake"
 )
 
@@ -57,7 +57,7 @@ func TestClusterWipedNodeRestoresFromS3(t *testing.T) {
 	)
 	leader := waitForLeader(t, processes, -1)
 	wiped := (leader + 1) % 3
-	client := kvraft.NewRemoteStore(httpAddressesOf(processes))
+	client := kvclient.NewRemoteStore(httpAddressesOf(processes))
 	putNumbered(t, client, "key", 300)
 
 	waitForMetric(t, processes[wiped].httpAddr, `yad_snapshot_uploads_total{outcome="ok"}`, func(value float64) bool { return value >= 1 }, "at least one upload")
@@ -78,7 +78,7 @@ func TestClusterWipedNodeRestoresFromS3(t *testing.T) {
 	waitForMetric(t, processes[wiped].httpAddr, `yad_raft_last_applied{group="1"}`, func(value float64) bool { return value >= leaderCommit }, "caught up with the leader")
 	t.Logf("node %d wiped, restored from S3 at index %.0f, caught up to %.0f", wiped, restoredIndex, leaderCommit)
 
-	wipedOnly := kvraft.NewRemoteStore([]string{processes[wiped].httpAddr})
+	wipedOnly := kvclient.NewRemoteStore([]string{processes[wiped].httpAddr})
 	expectNumbered(t, wipedOnly, "key", 300)
 	expectNumbered(t, wipedOnly, "while-wiped", 50)
 }

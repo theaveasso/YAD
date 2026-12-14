@@ -1,9 +1,11 @@
-package kvraft
+package kvclient
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"maps"
 	"net/http"
 	"net/url"
@@ -14,40 +16,31 @@ import (
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
-type commitWrite struct {
-	Key    string `json:"key"`
-	Value  string `json:"value,omitempty"`
-	Delete bool   `json:"delete,omitempty"`
-}
-
-type commitRequest struct {
-	Shard     int           `json:"shard"`
-	Snapshot  uint64        `json:"snapshot"`
-	Isolation Isolation     `json:"isolation,omitempty"`
-	Reads     []string      `json:"reads,omitempty"`
-	Ranges    []KeyRange    `json:"ranges,omitempty"`
-	Writes    []commitWrite `json:"writes"`
-}
-
 // RemoteTxn is a single-shard transaction: reads at its snapshot, writes buffered here until Commit.
 type RemoteTxn struct {
+	ctx       context.Context
 	store     *RemoteStore
-	isolation Isolation
-	started   BeginResult
+	isolation wire.Isolation
+	started   wire.BeginResult
 	reads     []string
 	readSeen  map[string]bool
-	ranges    []KeyRange
-	writes    []commitWrite
+	ranges    []wire.KeyRange
+	writes    []wire.CommitWrite
 	written   map[string]int
 }
 
 // Begin starts a transaction in the shard of key; every key it touches must be in that shard.
-func (store *RemoteStore) Begin(key []byte, isolation Isolation) (*RemoteTxn, error) {
-	body, err := store.do(http.MethodPost, "/txn/begin?key="+url.QueryEscape(string(key)), nil)
+func (store *RemoteStore) Begin(key []byte, isolation wire.Isolation) (*RemoteTxn, error) {
+	return store.BeginContext(context.Background(), key, isolation)
+}
+
+// BeginContext starts a transaction in key's shard; every later call of the transaction uses ctx.
+func (store *RemoteStore) BeginContext(ctx context.Context, key []byte, isolation wire.Isolation) (*RemoteTxn, error) {
+	body, err := store.do(ctx, http.MethodPost, "/txn/begin?key="+url.QueryEscape(string(key)), nil)
 	if err != nil {
 		return nil, err
 	}
-	txn := &RemoteTxn{store: store, isolation: isolation, readSeen: map[string]bool{}, written: map[string]int{}}
+	txn := &RemoteTxn{ctx: ctx, store: store, isolation: isolation, readSeen: map[string]bool{}, written: map[string]int{}}
 	if err := json.Unmarshal(body, &txn.started); err != nil {
 		return nil, err
 	}
@@ -55,13 +48,13 @@ func (store *RemoteStore) Begin(key []byte, isolation Isolation) (*RemoteTxn, er
 }
 
 // Snapshot is the shard and the shard clock this transaction reads at.
-func (txn *RemoteTxn) Snapshot() BeginResult {
+func (txn *RemoteTxn) Snapshot() wire.BeginResult {
 	return txn.started
 }
 
 func (txn *RemoteTxn) checkShard(key []byte) error {
 	if shardctrl.ShardOf(key) != txn.started.Shard {
-		return ErrCrossShard
+		return wire.ErrCrossShard
 	}
 	return nil
 }
@@ -82,25 +75,25 @@ func (txn *RemoteTxn) Get(key []byte) ([]byte, error) {
 		txn.reads = append(txn.reads, string(key))
 	}
 	path := keyPath(key) + "?shard=" + strconv.Itoa(txn.started.Shard) + "&snapshot=" + strconv.FormatUint(txn.started.Snapshot, 10)
-	return txn.store.do(http.MethodGet, path, nil)
+	return txn.store.do(txn.ctx, http.MethodGet, path, nil)
 }
 
 // ScanPrefix is Scan over every key that starts with prefix.
 func (txn *RemoteTxn) ScanPrefix(prefix []byte, limit int) ([]kv.KV, error) {
-	return txn.Scan(PrefixRange(prefix), limit)
+	return txn.Scan(wire.PrefixRange(prefix), limit)
 }
 
 // Scan returns the keys of keyRange at the snapshot with this transaction's own writes applied: all of them when limit is 0,
 // else the first limit (fewer only if the range has no more). It remembers the part of the range it covered, for a serializable commit.
-func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
-	if !keyRange.valid() {
-		return nil, ErrBadRange
+func (txn *RemoteTxn) Scan(keyRange wire.KeyRange, limit int) ([]kv.KV, error) {
+	if !keyRange.Valid() {
+		return nil, wire.ErrBadRange
 	}
 	if err := txn.checkShard(keyRange.Start); err != nil {
 		return nil, err
 	}
 	stored := map[string]string{}
-	covered := KeyRange{Start: bytes.Clone(keyRange.Start), End: bytes.Clone(keyRange.End)}
+	covered := wire.KeyRange{Start: bytes.Clone(keyRange.Start), End: bytes.Clone(keyRange.End)}
 	from := keyRange.Start
 	for {
 		page, more, err := txn.scanPage(from, keyRange.End, limit)
@@ -126,7 +119,7 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 		keys = keys[:limit]
 		covered.End = append([]byte(keys[limit-1]), 0x00)
 	}
-	if !txn.store.dropCutRanges || bytes.Equal(covered.End, keyRange.End) {
+	if !txn.store.DropCutRanges || bytes.Equal(covered.End, keyRange.End) {
 		txn.ranges = append(txn.ranges, covered)
 	}
 	pairs := make([]kv.KV, 0, len(keys))
@@ -137,9 +130,9 @@ func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
 }
 
 func (txn *RemoteTxn) pageSize(limit int) int {
-	size := maxChangesPerRead
-	if txn.store.scanPage > 0 {
-		size = txn.store.scanPage
+	size := wire.MaxChangesPerRead
+	if txn.store.ScanPage > 0 {
+		size = txn.store.ScanPage
 	}
 	if limit > 0 {
 		size = min(size, limit)
@@ -150,11 +143,11 @@ func (txn *RemoteTxn) pageSize(limit int) int {
 func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, bool, error) {
 	path := "/txn/scan?shard=" + strconv.Itoa(txn.started.Shard) + "&snapshot=" + strconv.FormatUint(txn.started.Snapshot, 10) +
 		"&start=" + url.QueryEscape(string(from)) + "&end=" + url.QueryEscape(string(end)) + "&limit=" + strconv.Itoa(txn.pageSize(limit))
-	body, err := txn.store.do(http.MethodGet, path, nil)
+	body, err := txn.store.do(txn.ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, false, err
 	}
-	var page SnapshotPage
+	var page wire.SnapshotPage
 	if err := json.Unmarshal(body, &page); err != nil {
 		return nil, false, err
 	}
@@ -162,7 +155,7 @@ func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, bool, erro
 	for _, pair := range page.Pairs {
 		key, value := pair.Key, pair.Value
 		if pair.Base64 {
-			if key, value, err = fromBase64(key, value); err != nil {
+			if key, value, err = wire.FromBase64(key, value); err != nil {
 				return nil, false, err
 			}
 		}
@@ -171,10 +164,10 @@ func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, bool, erro
 	return pairs, page.More, nil
 }
 
-func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered KeyRange) map[string]string {
+func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered wire.KeyRange) map[string]string {
 	visible := maps.Clone(stored)
 	for _, write := range txn.writes {
-		if !covered.contains([]byte(write.Key)) {
+		if !covered.Contains([]byte(write.Key)) {
 			continue
 		}
 		if write.Delete {
@@ -186,7 +179,7 @@ func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered KeyRange) 
 	return visible
 }
 
-func (txn *RemoteTxn) buffer(write commitWrite) error {
+func (txn *RemoteTxn) buffer(write wire.CommitWrite) error {
 	if err := txn.checkShard([]byte(write.Key)); err != nil {
 		return err
 	}
@@ -201,39 +194,42 @@ func (txn *RemoteTxn) buffer(write commitWrite) error {
 
 // Put buffers a write; nothing is sent until Commit.
 func (txn *RemoteTxn) Put(key, value []byte) error {
-	return txn.buffer(commitWrite{Key: string(key), Value: string(value)})
+	return txn.buffer(wire.CommitWrite{Key: string(key), Value: string(value)})
 }
 
 // Delete buffers a delete; nothing is sent until Commit.
 func (txn *RemoteTxn) Delete(key []byte) error {
-	return txn.buffer(commitWrite{Key: string(key), Delete: true})
+	return txn.buffer(wire.CommitWrite{Key: string(key), Delete: true})
 }
 
 // Commit sends the snapshot, the writes and (serializable only) the reads and scanned ranges; read-only transactions send nothing.
-func (txn *RemoteTxn) Commit() (CommitOutcome, error) {
-	request := commitRequest{Shard: txn.started.Shard, Snapshot: txn.started.Snapshot, Isolation: txn.isolation, Writes: txn.writes}
-	if txn.isolation == IsolationSerializable {
+func (txn *RemoteTxn) Commit() (wire.CommitOutcome, error) {
+	request := wire.CommitRequest{Shard: txn.started.Shard, Snapshot: txn.started.Snapshot, Isolation: txn.isolation, Writes: txn.writes}
+	if txn.isolation == wire.IsolationSerializable {
 		request.Reads, request.Ranges = txn.reads, txn.ranges
 	}
 	if len(request.Writes) == 0 {
-		return CommitOutcome{Committed: true}, nil
+		return wire.CommitOutcome{Committed: true}, nil
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
-		return CommitOutcome{}, err
+		return wire.CommitOutcome{}, err
 	}
 	path := "/txn/commit"
 	if len(request.Ranges) > 0 {
 		path = "/txn/commit-ranged"
 	}
-	body, err := txn.store.do(http.MethodPost, path, encoded)
+	body, err := txn.store.do(txn.ctx, http.MethodPost, path, encoded)
 	if errors.Is(err, kv.ErrNotFound) {
-		return CommitOutcome{}, ErrRangesNotSupported
+		return wire.CommitOutcome{}, wire.ErrRangesNotSupported
 	}
 	if err != nil {
-		return CommitOutcome{}, err
+		return wire.CommitOutcome{}, err
 	}
-	var outcome CommitOutcome
+	var outcome wire.CommitOutcome
 	err = json.Unmarshal(body, &outcome)
 	return outcome, err
 }
+
+// Ranges is the key ranges this transaction has scanned, which a serializable commit checks.
+func (txn *RemoteTxn) Ranges() []wire.KeyRange { return txn.ranges }

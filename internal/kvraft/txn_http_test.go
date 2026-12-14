@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,15 +13,15 @@ import (
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
 
-func remoteStoreFor(cluster *httpCluster, ids ...int) *RemoteStore {
+func remoteStoreFor(cluster *httpCluster, ids ...int) *kvclient.RemoteStore {
 	var addresses []string
 	for _, id := range ids {
 		addresses = append(addresses, strings.TrimPrefix(cluster.urls[id], "http://"))
 	}
-	return NewRemoteStore(addresses)
+	return kvclient.NewRemoteStore(addresses)
 }
 
-func onCall(t *testing.T, txn *RemoteTxn, doctors ...string) int {
+func onCall(t *testing.T, txn *kvclient.RemoteTxn, doctors ...string) int {
 	t.Helper()
 	count := 0
 	for _, doctor := range doctors {
@@ -40,7 +41,7 @@ type writeSkewResult struct {
 	onCallAfter   int
 }
 
-func runWriteSkew(t *testing.T, store *RemoteStore, isolation Isolation) writeSkewResult {
+func runWriteSkew(t *testing.T, store *kvclient.RemoteStore, isolation Isolation) writeSkewResult {
 	t.Helper()
 	for _, doctor := range []string{"alice", "bob"} {
 		if err := store.Put([]byte("{ward}"+doctor), []byte("on")); err != nil {

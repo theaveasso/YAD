@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/linearizability"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
@@ -100,7 +101,7 @@ func getWithoutForwarding(t *testing.T, address, key string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set(kvraft.ForwardedHeader, "1")
+	request.Header.Set(kvhttp.ForwardedHeader, "1")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return 0, err.Error()
@@ -121,7 +122,7 @@ func TestE2EAddNodeShardsMoveLive(t *testing.T) {
 	groupsBefore := dataGroups(t)
 	newGroup := groupsBefore[len(groupsBefore)-1] + 1
 
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	defer store.Close()
 	acknowledged := map[string]string{}
 	writeKeys(t, store, fmt.Sprintf("moved-%d", time.Now().UnixNano()), movedMarkerKeys, acknowledged)
@@ -135,7 +136,7 @@ func TestE2EAddNodeShardsMoveLive(t *testing.T) {
 	workload := linearizability.KVWorkload{Keys: moveKeys, KeyPrefix: fmt.Sprintf("move-%d-", time.Now().UnixNano()), Pause: chaosPause}
 	var clients sync.WaitGroup
 	for clientNumber := range moveClients {
-		client := kvraft.NewRemoteStore([]string{clientAddress})
+		client := kvclient.NewRemoteStore([]string{clientAddress})
 		clients.Add(1)
 		go func() {
 			defer clients.Done()

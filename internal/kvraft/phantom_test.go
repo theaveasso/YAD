@@ -1,12 +1,13 @@
 package kvraft
 
 import (
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"testing"
 
 	"github.com/theaveasso/YAD/internal/txnworkload"
 )
 
-func beginOn(store *RemoteStore) txnworkload.BeginWith {
+func beginOn(store *kvclient.RemoteStore) txnworkload.BeginWith {
 	return func(key []byte, serializable bool) (txnworkload.Txn, error) {
 		isolation := IsolationSnapshot
 		if serializable {

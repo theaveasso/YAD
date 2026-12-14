@@ -46,7 +46,7 @@ func TestReplayOverAStoreThatIsAheadGivesTheSameOutcomes(t *testing.T) {
 func rangedCommit(snapshot, clientID uint64) Command {
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: snapshot, Isolation: IsolationSerializable, ClientID: clientID, Sequence: 1,
 		ReadRanges: []KeyRange{PrefixRange([]byte(tagged + "x"))}, Writes: []TxnWrite{{Key: []byte(tagged + "y"), Value: []byte("seen no x change")}}}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	return command
 }
 

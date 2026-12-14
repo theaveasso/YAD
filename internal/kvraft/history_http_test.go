@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"errors"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -21,7 +22,7 @@ const (
 )
 
 type clientTxn struct {
-	txn       *RemoteTxn
+	txn       *kvclient.RemoteTxn
 	record    serialcheck.Txn
 	stepsLeft int
 	touched   []string
@@ -29,7 +30,7 @@ type clientTxn struct {
 
 type clientHistory struct {
 	t       *testing.T
-	store   *RemoteStore
+	store   *kvclient.RemoteStore
 	random  *rand.Rand
 	records []serialcheck.Txn
 	nextID  int
@@ -155,7 +156,7 @@ func (run *clientHistory) plainWritesFromTheFeed() {
 func clientHistoryRun(t *testing.T, seed uint64, steps int, isolation Isolation, dropCutRanges bool) ([]serialcheck.Txn, int) {
 	cluster := newHTTPCluster(t)
 	store := remoteStoreFor(cluster, cluster.leader())
-	store.scanPage, store.dropCutRanges = 2, dropCutRanges
+	store.ScanPage, store.DropCutRanges = 2, dropCutRanges
 	defer store.Close()
 	run := &clientHistory{t: t, store: store, random: rand.New(rand.NewPCG(seed, seed+1))}
 	var open []*clientTxn

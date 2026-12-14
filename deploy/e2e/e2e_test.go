@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 )
 
 const (
@@ -32,14 +33,14 @@ func kubectl(t *testing.T, arguments ...string) string {
 	return string(output)
 }
 
-func podStatus(podName string) (kvraft.Status, error) {
+func podStatus(podName string) (kvhttp.Status, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "-T", "1", "localhost:8000/status").Output()
 	if err != nil {
-		return kvraft.Status{}, err
+		return kvhttp.Status{}, err
 	}
-	var status kvraft.Status
+	var status kvhttp.Status
 	err = json.Unmarshal(output, &status)
 	return status, err
 }
@@ -83,13 +84,13 @@ func allPods(t *testing.T) []string {
 	return pods
 }
 
-func groupLeader(group int) (string, kvraft.Status) {
+func groupLeader(group int) (string, kvhttp.Status) {
 	for _, podName := range groupPods(group) {
 		if status, err := podStatus(podName); err == nil && status.Leader {
 			return podName, status
 		}
 	}
-	return "", kvraft.Status{}
+	return "", kvhttp.Status{}
 }
 
 func waitForGroupLeader(t *testing.T, group, minimumTerm int) (leaderPod string, term int) {
@@ -130,7 +131,7 @@ func waitForRollout(t *testing.T) {
 	}
 }
 
-func writeKeys(t *testing.T, store *kvraft.RemoteStore, prefix string, count int, acknowledged map[string]string) {
+func writeKeys(t *testing.T, store *kvclient.RemoteStore, prefix string, count int, acknowledged map[string]string) {
 	t.Helper()
 	for index := range count {
 		key := fmt.Sprintf("%s-%d", prefix, index)
@@ -141,7 +142,7 @@ func writeKeys(t *testing.T, store *kvraft.RemoteStore, prefix string, count int
 	}
 }
 
-func expectAll(t *testing.T, store *kvraft.RemoteStore, acknowledged map[string]string) {
+func expectAll(t *testing.T, store *kvclient.RemoteStore, acknowledged map[string]string) {
 	t.Helper()
 	for key, want := range acknowledged {
 		got, err := store.Get([]byte(key))
@@ -152,7 +153,7 @@ func expectAll(t *testing.T, store *kvraft.RemoteStore, acknowledged map[string]
 }
 
 func TestE2ELeaderPodDeleted(t *testing.T) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
 	oldLeader, oldTerm := waitForGroupLeader(t, 1, 1)
 
@@ -171,7 +172,7 @@ func TestE2ELeaderPodDeleted(t *testing.T) {
 }
 
 func TestE2ERestartAll(t *testing.T) {
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	acknowledged := map[string]string{}
 	leaderTerms(t)
 	writeKeys(t, store, "restart", 50, acknowledged)

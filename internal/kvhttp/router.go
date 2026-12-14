@@ -1,7 +1,8 @@
-package kvraft
+package kvhttp
 
 import (
 	"context"
+	"github.com/theaveasso/YAD/internal/kvraft"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,14 +14,15 @@ import (
 )
 
 const (
-	routeTimeout       = 2 * time.Second
+	// RouteTimeout is the most a routed request spends forwarding and retrying before it answers.
+	RouteTimeout       = 2 * time.Second
 	routeRetryPause    = 20 * time.Millisecond
 	configRefreshEvery = 250 * time.Millisecond
 	configRefreshFloor = 10 * time.Millisecond
 )
 
 type router struct {
-	server   *Server
+	server   *kvraft.Server
 	selfID   int
 	peerHTTP map[int]string
 
@@ -32,12 +34,12 @@ type router struct {
 	leaders     map[int]string
 }
 
-func newRouter(server *Server, selfID int, peerHTTP map[int]string) *router {
+func newRouter(server *kvraft.Server, selfID int, peerHTTP map[int]string) *router {
 	return &router{server: server, selfID: selfID, peerHTTP: peerHTTP, leaders: map[int]string{}}
 }
 
 func (router *router) standaloneConfig() shardctrl.Config {
-	group := router.server.options.Group
+	group := router.server.Group()
 	config := shardctrl.Config{Groups: map[int][]string{}}
 	for shard := range config.Shards {
 		config.Shards[shard] = group
@@ -54,7 +56,7 @@ func (router *router) standaloneConfig() shardctrl.Config {
 }
 
 func (router *router) currentConfig(ctx context.Context, force bool) shardctrl.Config {
-	controller := router.server.options.Controller
+	controller := router.server.Controller()
 	if controller == nil {
 		return router.standaloneConfig()
 	}
@@ -73,15 +75,13 @@ func (router *router) currentConfig(ctx context.Context, force bool) shardctrl.C
 		router.config = latest
 	}
 	if router.config.Num == 0 {
-		router.server.stateMu.RLock()
-		router.config = router.server.state.Current.Clone()
-		router.server.stateMu.RUnlock()
+		router.config = router.server.CurrentConfig()
 	}
 	return router.config
 }
 
 func (router *router) pickServer(gid int, servers []string, attempt int) string {
-	if leaderID := router.server.node.LeaderID(); gid == router.server.options.Group && leaderID != router.selfID {
+	if leaderID := router.server.LeaderID(); gid == router.server.Group() && leaderID != router.selfID {
 		if address, known := router.peerHTTP[leaderID]; known {
 			return address
 		}
@@ -94,10 +94,10 @@ func (router *router) pickServer(gid int, servers []string, attempt int) string 
 	return servers[attempt%len(servers)]
 }
 
-func isFollowerRead(command Command) bool {
+func isFollowerRead(command kvraft.Command) bool {
 	switch command.Operation {
-	case OperationGet, OperationSnapshotGet, OperationChanges, OperationChangesSnapshot, OperationTxnScan:
-		return command.Read == ReadFollower
+	case kvraft.OperationGet, kvraft.OperationSnapshotGet, kvraft.OperationChanges, kvraft.OperationChangesSnapshot, kvraft.OperationTxnScan:
+		return command.Read == kvraft.ReadFollower
 	}
 	return false
 }
@@ -112,9 +112,9 @@ func (router *router) rememberLeader(gid int, address string) {
 	router.leaders[gid] = address
 }
 
-func (router *router) route(ctx context.Context, forward forwarder, command Command) answer {
-	shard := commandShard(command)
-	routeCtx, cancel := context.WithTimeout(ctx, routeTimeout)
+func (router *router) route(ctx context.Context, forward forwarder, command kvraft.Command) answer {
+	shard := kvraft.CommandShard(command)
+	routeCtx, cancel := context.WithTimeout(ctx, RouteTimeout)
 	defer cancel()
 	last := answer{status: 503, text: "no group answered for this key in time", outcome: "timeout"}
 	forceRefresh := false
@@ -136,8 +136,8 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 		forceRefresh = false
 		gid := config.Shards[shard]
 		servers := config.Groups[gid]
-		ownGroup := gid == router.server.options.Group
-		local := ownGroup && (router.server.IsLeader() || router.server.options.unsafeLocalReads && command.Operation == OperationGet)
+		ownGroup := gid == router.server.Group()
+		local := ownGroup && (router.server.IsLeader() || router.server.ReadsLocally(command))
 		address := ""
 		if isFollowerRead(command) && len(servers) > 0 {
 			address = router.anyServer(servers)
@@ -150,7 +150,7 @@ func (router *router) route(ctx context.Context, forward forwarder, command Comm
 		}
 
 		if local {
-			result := router.withinBudget(ctx, router.server.executeLocally(routeCtx, command, router.selfID, router.peerHTTP))
+			result := router.withinBudget(ctx, executeLocally(routeCtx, router.server, command, router.selfID, router.peerHTTP))
 			switch {
 			case result.status == 409:
 				forceRefresh, last = true, result

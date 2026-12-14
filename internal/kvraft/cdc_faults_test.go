@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"math"
 	"math/rand/v2"
 	"strconv"
@@ -57,7 +58,7 @@ func (report *feedReport) problemCount() int {
 	return len(report.problems)
 }
 
-func writeFeedWorkload(ctx context.Context, store *RemoteStore, writer int, written *sync.Map) int {
+func writeFeedWorkload(ctx context.Context, store *kvclient.RemoteStore, writer int, written *sync.Map) int {
 	writes := 0
 	for index := 0; ctx.Err() == nil; index++ {
 		key := feedTag + "k" + strconv.Itoa(rand.IntN(12))
@@ -69,7 +70,7 @@ func writeFeedWorkload(ctx context.Context, store *RemoteStore, writer int, writ
 			key = "plain-" + strconv.Itoa(rand.IntN(40))
 			err = store.Put([]byte(key), []byte(fmt.Sprintf("w%d-%d", writer, index)))
 		case 2:
-			var txn *RemoteTxn
+			var txn *kvclient.RemoteTxn
 			if txn, err = store.Begin([]byte(key), IsolationSnapshot); err == nil {
 				other := feedTag + "k" + strconv.Itoa(rand.IntN(12))
 				txn.Put([]byte(key), []byte(fmt.Sprintf("t%d-%d", writer, index)))
@@ -88,7 +89,7 @@ func writeFeedWorkload(ctx context.Context, store *RemoteStore, writer int, writ
 	return writes
 }
 
-func follow(ctx context.Context, store *RemoteStore, shards []int, handler FeedHandler, report *feedReport) *sync.WaitGroup {
+func follow(ctx context.Context, store *kvclient.RemoteStore, shards []int, handler kvclient.FeedHandler, report *feedReport) *sync.WaitGroup {
 	var running sync.WaitGroup
 	for _, shard := range shards {
 		running.Add(1)
@@ -110,7 +111,7 @@ func allShards() []int {
 	return shards
 }
 
-func caughtUp(store *RemoteStore, view *mapView, shards []int, limit time.Duration) error {
+func caughtUp(store *kvclient.RemoteStore, view *mapView, shards []int, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
 	for _, shard := range shards {
 		for {
@@ -127,7 +128,7 @@ func caughtUp(store *RemoteStore, view *mapView, shards []int, limit time.Durati
 	return nil
 }
 
-func compareWithDatabase(store *RemoteStore, view *mapView, name string, written *sync.Map, report *feedReport) {
+func compareWithDatabase(store *kvclient.RemoteStore, view *mapView, name string, written *sync.Map, report *feedReport) {
 	for _, shard := range allShards() {
 		at, pairs, err := store.SnapshotShard(shard)
 		if err != nil {
@@ -159,10 +160,17 @@ func compareWithDatabase(store *RemoteStore, view *mapView, name string, written
 	})
 }
 
+func waitOrDone(ctx context.Context, duration time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(duration):
+	}
+}
+
 // waitUntilTrimmedPast returns once the slow consumer is blocked mid-batch and the feed has trimmed past every position that batch can reach.
-func waitUntilTrimmedPast(ctx context.Context, store *RemoteStore, shard int, blocked *atomic.Bool) {
+func waitUntilTrimmedPast(ctx context.Context, store *kvclient.RemoteStore, shard int, blocked *atomic.Bool) {
 	for !blocked.Load() {
-		if pause(ctx, 20*time.Millisecond); ctx.Err() != nil {
+		if waitOrDone(ctx, 20*time.Millisecond); ctx.Err() != nil {
 			return
 		}
 	}
@@ -172,13 +180,13 @@ func waitUntilTrimmedPast(ctx context.Context, store *RemoteStore, shard int, bl
 			clock = batch.Clock
 			break
 		}
-		pause(ctx, 50*time.Millisecond)
+		waitOrDone(ctx, 50*time.Millisecond)
 	}
 	for ctx.Err() == nil {
 		if _, err := store.Changes(shard, clock, 1, 0, ""); errors.Is(err, ErrFeedTrimmed) {
 			return
 		}
-		pause(ctx, 50*time.Millisecond)
+		waitOrDone(ctx, 50*time.Millisecond)
 	}
 }
 
@@ -191,9 +199,9 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	second := cluster.addGroup(2)
 	cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
 	addresses := append(append([]string{}, first.addresses...), second.addresses...)
-	newStore := func() *RemoteStore {
-		store := NewRemoteStore(addresses)
-		store.retryFor = 2 * time.Second
+	newStore := func() *kvclient.RemoteStore {
+		store := kvclient.NewRemoteStore(addresses)
+		store.RetryFor = 2 * time.Second
 		return store
 	}
 	shard := shardctrl.ShardOf([]byte(feedTag))

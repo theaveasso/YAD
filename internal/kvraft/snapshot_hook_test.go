@@ -54,7 +54,7 @@ func TestExtraMetricsAppended(t *testing.T) {
 		io.WriteString(writer, "yad_extra_metric 7\n")
 	}}
 	cluster := newTestClusterWith(t, 3, options)
-	handler := NewHTTPHandler(cluster.currentServers()[0], 0, map[int]string{})
+	handler := httpForTest.newHandler(cluster.currentServers()[0], 0, map[int]string{})
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if !strings.Contains(recorder.Body.String(), "yad_extra_metric 7\n") {

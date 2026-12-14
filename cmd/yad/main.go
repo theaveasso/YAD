@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kv"
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/memstore"
 	"github.com/theaveasso/YAD/internal/metrics"
@@ -56,7 +56,7 @@ func main() {
 	defer store.Close()
 
 	var begin beginFunc
-	remote, isRemote := store.(*kvraft.RemoteStore)
+	remote, isRemote := store.(*kvclient.RemoteStore)
 	if isRemote {
 		remote.ReadMode = *readMode
 		begin = remoteBegin(remote)
@@ -82,7 +82,7 @@ func main() {
 		return
 	case "reads":
 		exitOn(runReadLatencyDemo(func(mode string) kv.Store {
-			store := kvraft.NewRemoteStore(strings.Split(*addresses, ","))
+			store := kvclient.NewRemoteStore(strings.Split(*addresses, ","))
 			store.ReadMode = mode
 			return store
 		}, 300, os.Stdout))
@@ -102,7 +102,7 @@ func exitOn(err error) {
 	}
 }
 
-func watchFeed(store *kvraft.RemoteStore, shardsText, from string) error {
+func watchFeed(store *kvclient.RemoteStore, shardsText, from string) error {
 	shards, err := parseShards(shardsText)
 	if err != nil {
 		return err
@@ -124,7 +124,7 @@ func openStore(engineName, dataDir, addresses string) (kv.Store, error) {
 	case "lsm":
 		return lsm.Open(dataDir, lsm.DefaultOptions())
 	case "remote":
-		return kvraft.NewRemoteStore(strings.Split(addresses, ",")), nil
+		return kvclient.NewRemoteStore(strings.Split(addresses, ",")), nil
 	default:
 		return nil, fmt.Errorf("unknown engine %q (want mem | naive | lsm | remote)", engineName)
 	}

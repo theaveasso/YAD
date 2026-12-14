@@ -230,7 +230,8 @@ func (server *Server) applyCommand(command Command) applyResult {
 	return applyResult{requestID: command.RequestID}
 }
 
-func (server *Server) shardForTransfer(configNum, shard int) (ShardPayload, error) {
+// ShardForTransfer is shard's data and state for the group that takes it over in config configNum.
+func (server *Server) ShardForTransfer(configNum, shard int) (ShardPayload, error) {
 	server.stateMu.RLock()
 	defer server.stateMu.RUnlock()
 	state := &server.state

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/theaveasso/YAD/internal/kvraft"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/linearizability"
 )
 
@@ -138,7 +138,7 @@ func TestE2ELinearizableUnderChaos(t *testing.T) {
 	workload := linearizability.KVWorkload{Keys: chaosKeys, KeyPrefix: fmt.Sprintf("chaos-%d-", time.Now().UnixNano()), Pause: chaosPause}
 	var clients sync.WaitGroup
 	for clientNumber := range chaosClients {
-		store := kvraft.NewRemoteStore([]string{clientAddress})
+		store := kvclient.NewRemoteStore([]string{clientAddress})
 		clients.Add(1)
 		go func() {
 			defer clients.Done()

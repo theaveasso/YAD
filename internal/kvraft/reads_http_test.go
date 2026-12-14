@@ -1,6 +1,7 @@
 package kvraft
 
 import (
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"io"
 	"net/http"
 	"strings"
@@ -17,7 +18,7 @@ func TestFollowerReadsSpreadAcrossReplicas(t *testing.T) {
 	config := cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
 	key := keyInShard(shardsOf(config, second.gid)[0])
 
-	store := NewRemoteStore(first.addresses[:1])
+	store := kvclient.NewRemoteStore(first.addresses[:1])
 	defer store.Close()
 	if err := store.Put(key, []byte("v")); err != nil {
 		t.Fatal(err)
@@ -147,9 +148,9 @@ func TestFollowerReadsDoNotMisleadTheRouterAboutTheLeader(t *testing.T) {
 	second := cluster.addGroup(2)
 	config := cluster.waitSettledWhere(func(config shardctrl.Config) bool { return len(config.Groups) == 2 })
 	key := keyInShard(shardsOf(config, second.gid)[0])
-	writer := NewRemoteStore(first.addresses[:1])
+	writer := kvclient.NewRemoteStore(first.addresses[:1])
 	defer writer.Close()
-	reader := NewRemoteStore(first.addresses[:1])
+	reader := kvclient.NewRemoteStore(first.addresses[:1])
 	reader.ReadMode = ReadFollower
 	defer reader.Close()
 	if err := writer.Put(key, []byte("warm")); err != nil {

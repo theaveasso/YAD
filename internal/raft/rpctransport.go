@@ -2,6 +2,8 @@ package raft
 
 import (
 	"context"
+	"errors"
+	"log"
 	"net"
 	"net/rpc"
 	"sync"
@@ -14,21 +16,30 @@ type raftService struct {
 
 func (service *raftService) RequestVote(args RequestVoteArgs, reply *RequestVoteReply) error {
 	*reply = service.handler.HandleRequestVote(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) AppendEntries(args AppendEntriesArgs, reply *AppendEntriesReply) error {
 	*reply = service.handler.HandleAppendEntries(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) InstallSnapshot(args InstallSnapshotArgs, reply *InstallSnapshotReply) error {
 	*reply = service.handler.HandleInstallSnapshot(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) ReadIndex(args ReadIndexArgs, reply *ReadIndexReply) error {
 	*reply = service.handler.HandleReadIndex(args)
+	return service.refusedIfStopped()
+}
+
+var errStopped = errors.New("raft: the node is stopped")
+
+func (service *raftService) refusedIfStopped() error {
+	if node, isNode := service.handler.(*Node); isNode && node.stopped() {
+		return errStopped
+	}
 	return nil
 }
 
@@ -37,7 +48,21 @@ func ServeRPC(listener net.Listener, handler RPCHandler) {
 	if err := server.RegisterName("Raft", &raftService{handler: handler}); err != nil {
 		panic(err)
 	}
-	server.Accept(listener)
+	pause := 5 * time.Millisecond
+	for {
+		connection, err := listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		if err != nil {
+			log.Printf("raft: accepting a peer connection: %v; trying again in %v", err, pause)
+			time.Sleep(pause)
+			pause = min(2*pause, time.Second)
+			continue
+		}
+		pause = 5 * time.Millisecond
+		go server.ServeConn(connection)
+	}
 }
 
 type RPCTransport struct {
@@ -123,6 +148,16 @@ func (transport *RPCTransport) call(ctx context.Context, peerID int, method stri
 	}
 }
 
+// callFor reads the reply only when the call finished: after a give-up, net/rpc may still decode a late answer into it.
+func callFor[Reply any](ctx context.Context, transport *RPCTransport, peerID int, method string, args any) (Reply, error) {
+	reply := new(Reply)
+	if err := transport.call(ctx, peerID, method, args, reply); err != nil {
+		var nothing Reply
+		return nothing, err
+	}
+	return *reply, nil
+}
+
 func (transport *RPCTransport) noteLateReply(peerID int, pending *rpc.Call) {
 	if finished := <-pending.Done; finished.Error == nil {
 		transport.heardFrom(peerID)
@@ -130,25 +165,17 @@ func (transport *RPCTransport) noteLateReply(peerID int, pending *rpc.Call) {
 }
 
 func (transport *RPCTransport) RequestVote(ctx context.Context, peerID int, args RequestVoteArgs) (RequestVoteReply, error) {
-	var reply RequestVoteReply
-	err := transport.call(ctx, peerID, "Raft.RequestVote", args, &reply)
-	return reply, err
+	return callFor[RequestVoteReply](ctx, transport, peerID, "Raft.RequestVote", args)
 }
 
 func (transport *RPCTransport) AppendEntries(ctx context.Context, peerID int, args AppendEntriesArgs) (AppendEntriesReply, error) {
-	var reply AppendEntriesReply
-	err := transport.call(ctx, peerID, "Raft.AppendEntries", args, &reply)
-	return reply, err
+	return callFor[AppendEntriesReply](ctx, transport, peerID, "Raft.AppendEntries", args)
 }
 
 func (transport *RPCTransport) InstallSnapshot(ctx context.Context, peerID int, args InstallSnapshotArgs) (InstallSnapshotReply, error) {
-	var reply InstallSnapshotReply
-	err := transport.call(ctx, peerID, "Raft.InstallSnapshot", args, &reply)
-	return reply, err
+	return callFor[InstallSnapshotReply](ctx, transport, peerID, "Raft.InstallSnapshot", args)
 }
 
 func (transport *RPCTransport) ReadIndex(ctx context.Context, peerID int, args ReadIndexArgs) (ReadIndexReply, error) {
-	var reply ReadIndexReply
-	err := transport.call(ctx, peerID, "Raft.ReadIndex", args, &reply)
-	return reply, err
+	return callFor[ReadIndexReply](ctx, transport, peerID, "Raft.ReadIndex", args)
 }

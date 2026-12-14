@@ -5,12 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/datanode"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvraft"
-	"github.com/theaveasso/YAD/internal/lsm"
 	"github.com/theaveasso/YAD/internal/raft"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 	"github.com/theaveasso/YAD/internal/snapshotarchive"
@@ -184,37 +183,19 @@ func run(settings nodeSettings) error {
 		dataDir = fmt.Sprintf("./data/node%d", id)
 	}
 
-	store, err := lsm.Open(dataDir, lsm.DefaultOptions())
-	if err != nil {
-		return err
-	}
-	defer store.Close()
-
-	applyCh := make(chan raft.ApplyMsg)
-	persister, err := raft.NewFilePersister(filepath.Join(dataDir, "raft"))
-	if err != nil {
-		return err
-	}
-	if snapshot, err := persister.ReadSnapshot(); err == nil && len(snapshot) > 0 {
-		if err := kvraft.CheckSnapshot(snapshot); err != nil {
-			return fmt.Errorf("the Raft snapshot in %s can't be used: %w", dataDir, err)
-		}
-	}
-	var controllerClient *shardctrl.Client
-	options := kvraft.ServerOptions{MaxRaftStateBytes: maxRaftState, Group: settings.group, DefaultRead: settings.defaultRead, MinIsolation: kvraft.Isolation(settings.minIsolation)}
+	var controller []string
+	var internalToken string
 	if settings.controller != "" {
-		options.InternalToken = os.Getenv("YAD_INTERNAL_TOKEN")
-		if options.InternalToken == "" {
+		controller = strings.Split(settings.controller, ",")
+		internalToken = os.Getenv("YAD_INTERNAL_TOKEN")
+		if internalToken == "" {
 			return errors.New("--controller is set but YAD_INTERNAL_TOKEN is empty: groups need it to move shards between them")
 		}
-		controllerClient = shardctrl.NewClient(strings.Split(settings.controller, ","))
-		options.Controller = controllerClient
-		for _, peerID := range resolved.peerIDs {
-			options.GroupServers = append(options.GroupServers, resolved.httpAddresses[peerID])
-		}
 	}
+	uploadCtx, stopUploads := context.WithCancel(context.Background())
+	defer stopUploads()
 	var archive *snapshotarchive.Archive
-	if objects != nil {
+	prepare := func(persister raft.Persister, options *kvraft.ServerOptions) error {
 		restoreCtx, cancelRestore := context.WithTimeout(context.Background(), restoreTimeout)
 		started, err := prepareStart(restoreCtx, objects, dataDir, persister, dataMember(settings.group, id, prepareGroupSeed, kvraft.CheckSnapshot))
 		cancelRestore()
@@ -224,36 +205,34 @@ func run(settings nodeSettings) error {
 		archive, options.Incarnation = started.archive, started.incarnation
 		uploader := snapshotarchive.NewUploader(archive, id)
 		uploader.SetRestoredIndex(started.restoredIndex)
-		uploadCtx, stopUploads := context.WithCancel(context.Background())
-		defer stopUploads()
 		go uploader.Run(uploadCtx)
 		options.OnSnapshot = uploader.Offer
 		options.ExtraMetrics = uploader.WritePrometheus
+		return nil
 	}
-	raftConfig := raft.DefaultConfig(id, resolved.peerIDs)
-	raftConfig.LeaseReads, raftConfig.MaxClockDrift = settings.leaseReads, settings.clockDrift
-	node, err := raft.NewNode(raftConfig, raft.NewRPCTransport(resolved.raftAddresses), persister, applyCh)
+	config := datanode.Config{
+		ID: id, Group: settings.group, RaftAddresses: resolved.raftAddresses, HTTPAddresses: resolved.httpAddresses, RaftListener: resolved.raftListener,
+		DataDir: dataDir, Controller: controller, InternalToken: internalToken, DefaultRead: settings.defaultRead, MinIsolation: kvraft.Isolation(settings.minIsolation),
+		LeaseReads: settings.leaseReads, MaxClockDrift: settings.clockDrift, MaxRaftStateBytes: maxRaftState,
+	}
+	if objects != nil {
+		config.Prepare = prepare
+	}
+	node, err := datanode.Start(config)
 	if err != nil {
 		return err
 	}
-	go raft.ServeRPC(resolved.raftListener, node)
+	defer node.Close()
 	if archive != nil {
 		markCtx, stopMarking := context.WithCancel(context.Background())
 		defer stopMarking()
-		go markInitialisedWhenCommitted(markCtx, archive, func() int {
-			_, lastApplied := node.Progress()
-			return lastApplied
-		}, time.Second)
+		go markInitialisedWhenCommitted(markCtx, archive, node.LastApplied, time.Second)
 	}
-	server := kvraft.NewServer(node, store, applyCh, persister, options)
-	defer server.Close()
-	node.Start()
-	defer node.Stop()
 
 	log.Printf("node %d of group %d: raft on %s, http on %s, data in %s", id, settings.group, resolved.raftListen, resolved.httpListen, dataDir)
-	handler := kvraft.NewHTTPHandler(server, id, resolved.httpAddresses)
-	if objects != nil && controllerClient != nil {
-		handler = withBackupAdmin(handler, newCoordinator(controllerClient, objects, options.InternalToken), options.InternalToken)
+	handler := node.Handler()
+	if objects != nil && len(controller) > 0 {
+		handler = withBackupAdmin(handler, newCoordinator(shardctrl.NewClient(controller), objects, internalToken), internalToken)
 	}
 	return serveUntilSignal(&http.Server{Addr: resolved.httpListen, Handler: handler}, id)
 }

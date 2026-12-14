@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"io"
 	"net/http"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/theaveasso/YAD/internal/backup"
 	"github.com/theaveasso/YAD/internal/kv"
+	"github.com/theaveasso/YAD/internal/kvclient"
 	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/linearizability"
 	"github.com/theaveasso/YAD/internal/shardctrl"
@@ -30,7 +32,7 @@ func takeBackup(t *testing.T) backup.Manifest {
 		t.Fatal("YAD_INTERNAL_TOKEN not in the environment or .env")
 	}
 	request, _ := http.NewRequest(http.MethodPost, "http://"+clientAddress+"/admin/backup?label=e2e", nil)
-	request.Header.Set(kvraft.InternalTokenHeader, token)
+	request.Header.Set(kvhttp.InternalTokenHeader, token)
 	response, err := (&http.Client{Timeout: 3 * time.Minute}).Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +72,7 @@ func loseEveryDisk(t *testing.T) {
 func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	waitForRollout(t)
 	bucket := snapshotBucketClient(t)
-	store := kvraft.NewRemoteStore([]string{clientAddress})
+	store := kvclient.NewRemoteStore([]string{clientAddress})
 	tag := strconv.FormatInt(time.Now().UnixNano(), 36)
 
 	acknowledged := map[string]string{}
@@ -79,7 +81,7 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 		t.Fatalf("only %d of 300 writes acknowledged", len(acknowledged))
 	}
 	bank := txnworkload.Bank{Tag: "restore-bank-" + tag, Accounts: 8, StartBalance: 100, MaxTransfer: 20, Transferrers: 3, Auditors: 1, Pause: 5 * time.Millisecond,
-		NewSession: func() txnworkload.Session { return e2eSession{kvraft.NewRemoteStore([]string{clientAddress})} }}
+		NewSession: func() txnworkload.Session { return e2eSession{kvclient.NewRemoteStore([]string{clientAddress})} }}
 	setup := bank.NewSession()
 	if err := bank.Setup(setup); err != nil {
 		t.Fatal(err)
@@ -149,7 +151,7 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	served := map[int]int{}
 	for _, group := range dataGroups(t) {
 		leaderPod, _ := waitForGroupLeader(t, group, 1)
-		var status kvraft.Status
+		var status kvhttp.Status
 		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
 			if status, err = podStatus(leaderPod); err == nil && status.Leader && len(status.Moving) == 0 && status.ConfigNum >= configBefore.Num {
 				break
@@ -170,7 +172,7 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	}
 	t.Logf("disaster to every group serving again: %v (restore incarnation %s, generation %d)", time.Since(disasterStarted).Round(time.Second), current.ID, current.Generation)
 
-	restored := kvraft.NewRemoteStore([]string{clientAddress})
+	restored := kvclient.NewRemoteStore([]string{clientAddress})
 	expectAll(t, restored, acknowledged)
 	gone := 0
 	for key := range lostKeys {
@@ -219,7 +221,7 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	for clientNumber := range 4 {
 		go func() {
 			defer func() { done <- struct{}{} }()
-			linearizability.RunKVWorkload(workloadCtx, clientNumber, kvraft.NewRemoteStore([]string{clientAddress}), linearizability.KVWorkload{Keys: 8, KeyPrefix: "restored-" + tag + "-", Pause: 5 * time.Millisecond}, recorder)
+			linearizability.RunKVWorkload(workloadCtx, clientNumber, kvclient.NewRemoteStore([]string{clientAddress}), linearizability.KVWorkload{Keys: 8, KeyPrefix: "restored-" + tag + "-", Pause: 5 * time.Millisecond}, recorder)
 		}()
 	}
 	for range 4 {

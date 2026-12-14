@@ -1,56 +1,14 @@
 package kvraft
 
 import (
-	"bytes"
+	"github.com/theaveasso/YAD/internal/wire"
 )
 
 const maxRangeCheckEvents = 4096
 
-// KeyRange is the user keys from Start up to, not including, End; both inside one {tag}, so in one shard.
-type KeyRange struct {
-	Start []byte `json:"start"`
-	End   []byte `json:"end"`
-}
+type KeyRange = wire.KeyRange
 
-// PrefixRange is every key that starts with prefix.
-func PrefixRange(prefix []byte) KeyRange {
-	return KeyRange{Start: bytes.Clone(prefix), End: prefixEnd(prefix)}
-}
-
-func prefixEnd(prefix []byte) []byte {
-	end := bytes.Clone(prefix)
-	for len(end) > 0 && end[len(end)-1] == 0xFF {
-		end = end[:len(end)-1]
-	}
-	if len(end) == 0 {
-		return nil
-	}
-	end[len(end)-1]++
-	return end
-}
-
-func leadingTag(key []byte) []byte {
-	if len(key) == 0 || key[0] != '{' {
-		return nil
-	}
-	closing := bytes.IndexByte(key, '}')
-	if closing <= 1 {
-		return nil
-	}
-	return key[:closing+1]
-}
-
-func (keyRange KeyRange) valid() bool {
-	tag := leadingTag(keyRange.Start)
-	if tag == nil || bytes.Compare(keyRange.Start, keyRange.End) >= 0 {
-		return false
-	}
-	return bytes.Compare(keyRange.End, prefixEnd(tag)) <= 0
-}
-
-func (keyRange KeyRange) contains(key []byte) bool {
-	return bytes.Compare(key, keyRange.Start) >= 0 && bytes.Compare(key, keyRange.End) < 0
-}
+var PrefixRange = wire.PrefixRange
 
 func (server *Server) rangeConflict(shard int, snapshot uint64, ranges []KeyRange) (string, error) {
 	clock := server.state.Txn[shard].Clock
@@ -79,7 +37,7 @@ func (server *Server) rangeConflict(shard int, snapshot uint64, ranges []KeyRang
 		}
 		for _, write := range event.Writes {
 			for _, keyRange := range ranges {
-				if keyRange.contains(write.Key) {
+				if keyRange.Contains(write.Key) {
 					return AbortReadRangeConflict, nil
 				}
 			}

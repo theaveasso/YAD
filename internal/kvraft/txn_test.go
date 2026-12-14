@@ -54,7 +54,7 @@ func commit(t *testing.T, server *Server, spec txnSpec) CommitOutcome {
 	for key, value := range spec.writes {
 		command.Writes = append(command.Writes, TxnWrite{Key: []byte(tagged + key), Value: []byte(value), Delete: value == ""})
 	}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	result := server.applyCommand(command)
 	if result.err != nil {
 		t.Fatalf("commit: %v", result.err)
@@ -172,7 +172,7 @@ func TestCommitSpanningTwoShardsIsRejected(t *testing.T) {
 	snapshot := begin(t, server)
 	other := keyInShard((taggedShard() + 1) % shardctrl.NumShards)
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: snapshot, Writes: []TxnWrite{{Key: []byte(tagged + "x"), Value: []byte("1")}, {Key: other, Value: []byte("2")}}}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	if result := server.applyCommand(command); !errors.Is(result.err, ErrCrossShard) {
 		t.Fatalf("cross-shard commit: %v, want ErrCrossShard", result.err)
 	}
@@ -220,7 +220,7 @@ func TestTransactionOnAShardNotServedIsNotApplied(t *testing.T) {
 		t.Fatalf("begin on a shard not served: %v", result.err)
 	}
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Writes: []TxnWrite{{Key: []byte(tagged + "x"), Value: []byte("1")}}, ClientID: 3, Sequence: 1}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	if result := server.applyCommand(command); !errors.Is(result.err, ErrWrongGroup) {
 		t.Fatalf("commit on a shard not served: %v", result.err)
 	}

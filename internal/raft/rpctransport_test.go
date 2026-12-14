@@ -1,9 +1,14 @@
 package raft
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
+	"log"
 	"net"
 	"net/rpc"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -176,5 +181,82 @@ func TestRPCTransportCountsLateRepliesAsHeard(t *testing.T) {
 	}
 	if count := listener.accepted.Load(); count != 1 {
 		t.Fatalf("the peer saw %d connections, want 1: it answers every call, only 50 ms after the caller stopped waiting", count)
+	}
+}
+
+func TestALateReplyIsNotReadAfterTheCallerGaveUp(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go ServeRPC(listener, alwaysSlowAppend{})
+
+	transport := NewRPCTransport(map[int]string{1: listener.Addr().String()})
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		reply, err := transport.AppendEntries(ctx, 1, AppendEntriesArgs{Term: 3})
+		cancel()
+		if err == nil {
+			t.Fatal("AppendEntries answered before the slow peer did")
+		}
+		if reply != (AppendEntriesReply{}) {
+			t.Fatalf("a call that gave up returned %+v, want the zero reply", reply)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func TestClosingTheListenerEndsServeRPCQuietly(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() {
+		ServeRPC(listener, answeringHandler{})
+		close(served)
+	}()
+	listener.Close()
+	select {
+	case <-served:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeRPC kept running after its listener closed")
+	}
+	if logged.Len() > 0 {
+		t.Fatalf("closing the listener logged %q, want nothing: it is how a node shuts down", logged.String())
+	}
+}
+
+type failsOnceListener struct {
+	net.Listener
+	failed atomic.Bool
+}
+
+func (listener *failsOnceListener) Accept() (net.Conn, error) {
+	if listener.failed.CompareAndSwap(false, true) {
+		return nil, errors.New("accept: too many open files")
+	}
+	return listener.Listener.Accept()
+}
+
+func TestServeRPCKeepsServingAfterAFailedAccept(t *testing.T) {
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	go ServeRPC(&failsOnceListener{Listener: inner}, answeringHandler{})
+
+	transport := NewRPCTransport(map[int]string{1: inner.Addr().String()})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := transport.AppendEntries(ctx, 1, AppendEntriesArgs{Term: 1}); err != nil {
+		t.Fatalf("after one failed accept the node stopped serving peers: %v", err)
 	}
 }
