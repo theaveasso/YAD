@@ -52,6 +52,9 @@ type Node struct {
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
+
+	replicateNow chan struct{}
+	applyNow     chan struct{}
 }
 
 type persistentState struct {
@@ -86,6 +89,8 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		peerProtocol:  map[int]int{},
 		ackedRound:    map[int]uint64{},
 		stopCh:        make(chan struct{}),
+		replicateNow:  make(chan struct{}, 1),
+		applyNow:      make(chan struct{}, 1),
 	}
 	state, err := persister.ReadState()
 	if err != nil {
@@ -168,6 +173,8 @@ func (node *Node) runApplier() {
 			return
 		case <-ticker.C:
 			node.applyCommitted()
+		case <-node.applyNow:
+			node.applyCommitted()
 		}
 	}
 }
@@ -215,6 +222,8 @@ func (node *Node) run() {
 		case <-node.stopCh:
 			return
 		case <-ticker.C:
+			node.tick()
+		case <-node.replicateNow:
 			node.tick()
 		}
 	}
@@ -424,6 +433,7 @@ func (node *Node) handleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	lastNewIndex := args.PrevLogIndex + len(args.Entries)
 	if args.LeaderCommit > node.commitIndex {
 		node.commitIndex = min(args.LeaderCommit, lastNewIndex)
+		wake(node.applyNow)
 	}
 	node.stopWaitingIfCaughtUp(args)
 
@@ -672,6 +682,7 @@ func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapsho
 	node.lastApplied = args.LastIncludedIndex
 	node.persistWithSnapshot(args.Data)
 	node.pendingSnapshot = &ApplyMsg{SnapshotValid: true, Snapshot: args.Data, SnapshotIndex: args.LastIncludedIndex, SnapshotTerm: args.LastIncludedTerm}
+	wake(node.applyNow)
 	return InstallSnapshotReply{Term: node.currentTerm}
 }
 
@@ -711,6 +722,7 @@ func (node *Node) advanceCommitIndex() {
 		}
 		if replicas >= node.majority() {
 			node.commitIndex = candidateIndex
+			wake(node.applyNow)
 			return
 		}
 	}
@@ -747,6 +759,15 @@ func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	node.log = append(node.log, LogEntry{Term: node.currentTerm, Command: command})
 	node.lastHeartbeatSent = time.Time{}
 	node.persist()
+	wake(node.replicateNow)
 
 	return node.lastIndex(), node.currentTerm, true
+}
+
+// wake asks a loop to run now instead of at its next tick; a wake already pending covers this one.
+func wake(loop chan struct{}) {
+	select {
+	case loop <- struct{}{}:
+	default:
+	}
 }
