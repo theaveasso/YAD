@@ -14,6 +14,7 @@ import (
 var (
 	ErrBadMagic           = errors.New("sstable: bad magic (not a YAD SSTable)")
 	ErrUnsupportedVersion = errors.New("sstable: unsupported version")
+	ErrCorruptTable       = errors.New("sstable: corrupt table")
 )
 
 const (
@@ -122,7 +123,7 @@ func encodeDataEntry(entry Entry) []byte {
 	return append(encoded, entry.Value...)
 }
 
-func decodeDataEntry(reader *bufio.Reader) (Entry, error) {
+func decodeDataEntry(reader *bufio.Reader, limit int64) (Entry, error) {
 	kind, err := reader.ReadByte()
 	if err != nil {
 		return Entry{}, err
@@ -134,6 +135,9 @@ func decodeDataEntry(reader *bufio.Reader) (Entry, error) {
 	valueLength, err := binary.ReadUvarint(reader)
 	if err != nil {
 		return Entry{}, fmt.Errorf("sstable: corrupt entry: %w", err)
+	}
+	if keyLength > uint64(limit) || valueLength > uint64(limit)-keyLength {
+		return Entry{}, fmt.Errorf("%w: an entry claims %d+%d bytes in a %d-byte data section", ErrCorruptTable, keyLength, valueLength, limit)
 	}
 	body := make([]byte, keyLength+valueLength)
 	if _, err := io.ReadFull(reader, body); err != nil {
@@ -177,6 +181,10 @@ func loadSSTable(path string, file *os.File) (*SSTable, error) {
 	indexLength := binary.LittleEndian.Uint64(footer[8:16])
 	bloomOffset := binary.LittleEndian.Uint64(footer[16:24])
 	bloomLength := binary.LittleEndian.Uint64(footer[24:32])
+	bodyEnd := uint64(info.Size()) - uint64(sstableFooterSize)
+	if indexOffset > bodyEnd || indexLength > bodyEnd-indexOffset || bloomOffset != indexOffset+indexLength || bloomLength != bodyEnd-bloomOffset {
+		return nil, fmt.Errorf("%w: the footer's sections do not tile the %d-byte file", ErrCorruptTable, info.Size())
+	}
 
 	indexBytes := make([]byte, indexLength)
 	if _, err := file.ReadAt(indexBytes, int64(indexOffset)); err != nil {
@@ -234,7 +242,7 @@ func (t *SSTable) Get(key []byte) (Entry, bool, error) {
 
 	reader := t.readerAt(int64(t.index[block].offset))
 	for range sstableIndexStride {
-		entry, err := decodeDataEntry(reader)
+		entry, err := decodeDataEntry(reader, t.dataLength)
 		if errors.Is(err, io.EOF) {
 			return Entry{}, false, nil
 		}
@@ -254,7 +262,7 @@ func (t *SSTable) Get(key []byte) (Entry, bool, error) {
 }
 
 func (t *SSTable) Iter() Iterator {
-	return &sstableIterator{reader: t.readerAt(0)}
+	return &sstableIterator{reader: t.readerAt(0), limit: t.dataLength}
 }
 
 // Seek returns an iterator that starts at the first entry with a key >= key.
@@ -266,7 +274,7 @@ func (t *SSTable) Seek(key []byte) Iterator {
 	if len(t.index) == 0 {
 		return t.Iter()
 	}
-	return &sstableIterator{reader: t.readerAt(int64(t.index[block].offset)), skipBelow: key}
+	return &sstableIterator{reader: t.readerAt(int64(t.index[block].offset)), limit: t.dataLength, skipBelow: key}
 }
 
 func (t *SSTable) maxEntries() int { return len(t.index) * sstableIndexStride }
@@ -275,6 +283,7 @@ func (t *SSTable) Close() error { return t.file.Close() }
 
 type sstableIterator struct {
 	reader    *bufio.Reader
+	limit     int64
 	current   Entry
 	err       error
 	skipBelow []byte
@@ -282,7 +291,7 @@ type sstableIterator struct {
 
 func (iterator *sstableIterator) Next() bool {
 	for iterator.err == nil {
-		entry, err := decodeDataEntry(iterator.reader)
+		entry, err := decodeDataEntry(iterator.reader, iterator.limit)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				iterator.err = err

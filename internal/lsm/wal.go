@@ -99,16 +99,22 @@ func ReplayWAL(path string, onEntry func(Entry) error) error {
 		return err
 	}
 	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
 
 	reader := bufio.NewReader(file)
+	remaining := info.Size()
 	for {
-		entry, err := readWALRecord(reader)
+		entry, err := readWALRecord(reader, remaining)
 		if errors.Is(err, io.EOF) || errors.Is(err, errTornRecord) {
 			break
 		}
 		if err != nil {
 			return err
 		}
+		remaining -= int64(walHeaderSize + len(entry.Key) + len(entry.Value))
 		if err := onEntry(entry); err != nil {
 			return err
 		}
@@ -116,7 +122,7 @@ func ReplayWAL(path string, onEntry func(Entry) error) error {
 	return nil
 }
 
-func readWALRecord(reader *bufio.Reader) (Entry, error) {
+func readWALRecord(reader *bufio.Reader, remaining int64) (Entry, error) {
 	header := make([]byte, walHeaderSize)
 	if _, err := io.ReadFull(reader, header); err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) {
@@ -130,7 +136,11 @@ func readWALRecord(reader *bufio.Reader) (Entry, error) {
 	keyLength := binary.LittleEndian.Uint32(header[5:9])
 	valueLength := binary.LittleEndian.Uint32(header[9:13])
 
-	body := make([]byte, keyLength+valueLength)
+	bodyLength := int64(keyLength) + int64(valueLength)
+	if bodyLength > remaining-walHeaderSize {
+		return Entry{}, errTornRecord
+	}
+	body := make([]byte, bodyLength)
 	if _, err := io.ReadFull(reader, body); err != nil {
 		return Entry{}, errTornRecord
 	}
