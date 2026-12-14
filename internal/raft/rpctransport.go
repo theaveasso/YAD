@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
 	"net/rpc"
 	"sync"
@@ -47,11 +48,19 @@ func ServeRPC(listener net.Listener, handler RPCHandler) {
 	if err := server.RegisterName("Raft", &raftService{handler: handler}); err != nil {
 		panic(err)
 	}
+	pause := 5 * time.Millisecond
 	for {
 		connection, err := listener.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
+		if err != nil {
+			log.Printf("raft: accepting a peer connection: %v; trying again in %v", err, pause)
+			time.Sleep(pause)
+			pause = min(2*pause, time.Second)
+			continue
+		}
+		pause = 5 * time.Millisecond
 		go server.ServeConn(connection)
 	}
 }
