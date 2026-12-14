@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,10 @@ func Open(directory string, options Options) (*DB, error) {
 		db.closeTables()
 		return nil, err
 	}
+	if err := db.removeUnnamedFiles(); err != nil {
+		db.closeTables()
+		return nil, err
+	}
 
 	db.memtable = NewSkiplist(time.Now().UnixNano())
 	err := ReplayWAL(db.path(walFileName), func(entry Entry) error {
@@ -96,6 +101,25 @@ func (db *DB) loadTables() error {
 		var number int
 		if _, err := fmt.Sscanf(name, "%06d.sst", &number); err == nil && number >= db.nextFileNumber {
 			db.nextFileNumber = number + 1
+		}
+	}
+	return nil
+}
+
+// removeUnnamedFiles deletes what a crash can leave behind: tables the manifest does not name and half-written .tmp files.
+func (db *DB) removeUnnamedFiles() error {
+	entries, err := os.ReadDir(db.directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		orphanTable := strings.HasSuffix(name, ".sst") && !slices.Contains(db.tableNames, name)
+		if entry.IsDir() || !orphanTable && !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		if err := os.Remove(db.path(name)); err != nil {
+			return err
 		}
 	}
 	return nil
