@@ -47,7 +47,10 @@ type Node struct {
 
 // Start opens the replica's disk, starts Raft and the state machine, and returns once they run.
 func Start(config Config) (*Node, error) {
-	store, err := lsm.Open(config.DataDir, lsm.DefaultOptions())
+	storeOptions := lsm.DefaultOptions()
+	// Every start rebuilds the store from the Raft snapshot and log, so flushing its WAL on each write buys nothing.
+	storeOptions.SyncWrites = false
+	store, err := lsm.Open(config.DataDir, storeOptions)
 	if err != nil {
 		return nil, err
 	}
