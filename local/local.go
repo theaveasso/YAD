@@ -121,11 +121,13 @@ func (cluster *Cluster) waitForLeader(ctx context.Context) error {
 	defer store.Close()
 	for {
 		_, err := store.GetContext(ctx, []byte("{local}ready"))
-		if err == nil || errors.Is(err, kv.ErrNotFound) {
+		switch {
+		case err == nil || errors.Is(err, kv.ErrNotFound):
 			return nil
-		}
-		if ctx.Err() != nil {
+		case ctx.Err() != nil:
 			return fmt.Errorf("local: no leader before the context ended: %w", err)
+		case !errors.Is(err, kvclient.ErrNoLeader):
+			return fmt.Errorf("local: the cluster did not start: %w", err)
 		}
 	}
 }

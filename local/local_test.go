@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -93,5 +95,23 @@ func TestCloseWithWritesInFlight(t *testing.T) {
 			t.Fatalf("Close with writes in flight: %v", err)
 		}
 		writers.Wait()
+	}
+}
+
+func TestStartGivesUpOnAnErrorThatIsNotAMissingLeader(t *testing.T) {
+	broken := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		http.Error(response, "disk on fire", http.StatusInternalServerError)
+	}))
+	defer broken.Close()
+	cluster := &Cluster{addresses: []string{strings.TrimPrefix(broken.URL, "http://")}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	started := time.Now()
+	err := cluster.waitForLeader(ctx)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waitForLeader = %v, want the server's error", err)
+	}
+	if waited := time.Since(started); waited > time.Second {
+		t.Fatalf("waitForLeader took %v to give up on an error retrying cannot fix", waited)
 	}
 }
