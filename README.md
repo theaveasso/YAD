@@ -28,7 +28,7 @@ flowchart LR
         leader --> state[("raft-state + snapshot file<br/>fsynced")]
     end
 
-    ctrl["shard controller<br/>(its own Raft group)"] -.->|config: shard → group| router
+    ctrl["shard controller<br/>(its own Raft group)"] -.->|"config: shard → group"| router
     leader -.->|snapshots, backups| s3[("S3")]
 ```
 
@@ -80,7 +80,7 @@ go test -count=1 -run 'TestCluster' ./cmd/yad-server/   # real processes, real d
 
 - **Raft:** the paper's Figure 8 scenario (reliable and unreliable networks), pre-vote, check-quorum, persistence across crashes, snapshot install, an in-memory network that drops, delays and partitions.
 - **Linearizability:** a Wing–Gong/Lowe-style checker written from scratch runs over recorded histories. Negative controls prove it catches stale reads when they are allowed to happen.
-- **Storage:** a child process is killed mid-write (overlapping flushes and compactions) and every acknowledged write must come back. Corrupt WAL, SSTable and snapshot bytes must give an error, never wrong data.
+- **Storage:** a child process is killed mid-write (overlapping flushes and compactions) and every acknowledged write must come back. A torn or corrupt WAL tail is cut at the last whole record; a flipped bit in an SSTable (format 2) or a Raft snapshot file gives an error, never wrong data.
 - **Failure on purpose:** a store that fails during apply must stop the node.
 - **Kubernetes:** Chaos Mesh kills pods, partitions and slows the network while recording clients check every answer ([guide](docs/guide.md#chaos)).
 
