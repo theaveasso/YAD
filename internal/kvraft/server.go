@@ -2,7 +2,7 @@ package kvraft
 
 import (
 	"context"
-	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"math/rand/v2"
 	"sync"
@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	ErrNotLeader = errors.New("kvraft: not the leader")
-	ErrTimeout   = errors.New("kvraft: timed out waiting for commit")
+	ErrNotLeader = wire.ErrNotLeader
+	ErrTimeout   = wire.ErrTimeout
 )
 
 const commitTimeout = 2 * time.Second

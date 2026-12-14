@@ -93,7 +93,7 @@ func (txn *RemoteTxn) ScanPrefix(prefix []byte, limit int) ([]kv.KV, error) {
 // Scan returns the keys of keyRange at the snapshot with this transaction's own writes applied: all of them when limit is 0,
 // else the first limit (fewer only if the range has no more). It remembers the part of the range it covered, for a serializable commit.
 func (txn *RemoteTxn) Scan(keyRange KeyRange, limit int) ([]kv.KV, error) {
-	if !keyRange.valid() {
+	if !keyRange.Valid() {
 		return nil, ErrBadRange
 	}
 	if err := txn.checkShard(keyRange.Start); err != nil {
@@ -174,7 +174,7 @@ func (txn *RemoteTxn) scanPage(from, end []byte, limit int) ([]kv.KV, bool, erro
 func (txn *RemoteTxn) withOwnWrites(stored map[string]string, covered KeyRange) map[string]string {
 	visible := maps.Clone(stored)
 	for _, write := range txn.writes {
-		if !covered.contains([]byte(write.Key)) {
+		if !covered.Contains([]byte(write.Key)) {
 			continue
 		}
 		if write.Delete {

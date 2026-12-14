@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"time"
 	"unicode/utf8"
 )
@@ -18,50 +19,17 @@ const (
 )
 
 var (
-	ErrFeedTrimmed = errors.New("kvraft: that position is older than the change feed keeps; resync from a snapshot")
+	ErrFeedTrimmed = wire.ErrFeedTrimmed
 	errFeedHole    = errors.New("kvraft: the change feed is missing an event it should hold")
 )
 
-// ChangeWrite is one key a change event wrote; Delete means the key was deleted.
-// Base64 means Key and Value are base64 on the wire, because one of them is not UTF-8 text.
-type ChangeWrite struct {
-	Key    string `json:"key"`
-	Value  string `json:"value,omitempty"`
-	Delete bool   `json:"delete,omitempty"`
-	Base64 bool   `json:"base64,omitempty"`
-}
-
-// ChangeEvent is one committed write of a shard: a plain put or delete, or a whole transaction. Ts is its position.
-type ChangeEvent struct {
-	Shard  int           `json:"shard"`
-	Ts     uint64        `json:"ts"`
-	Txn    bool          `json:"txn,omitempty"`
-	Writes []ChangeWrite `json:"writes"`
-}
-
-// ChangeBatch is one read of a shard's change feed: the events after a position, the shard clock and the oldest position kept.
-type ChangeBatch struct {
-	Shard  int           `json:"shard"`
-	Events []ChangeEvent `json:"events"`
-	Clock  uint64        `json:"clock"`
-	Floor  uint64        `json:"floor"`
-}
-
-// SnapshotPair is one live key of a shard snapshot; Base64 as in ChangeWrite.
-type SnapshotPair struct {
-	Key    string `json:"key"`
-	Value  string `json:"value"`
-	Base64 bool   `json:"base64,omitempty"`
-}
-
-// SnapshotPage is part of a shard's keys as they were at position At; More means ask again with after=Next (an opaque cursor).
-type SnapshotPage struct {
-	Shard int            `json:"shard"`
-	At    uint64         `json:"at"`
-	Pairs []SnapshotPair `json:"pairs"`
-	Next  string         `json:"next,omitempty"`
-	More  bool           `json:"more,omitempty"`
-}
+type (
+	ChangeWrite  = wire.ChangeWrite
+	ChangeEvent  = wire.ChangeEvent
+	ChangeBatch  = wire.ChangeBatch
+	SnapshotPair = wire.SnapshotPair
+	SnapshotPage = wire.SnapshotPage
+)
 
 func (stored storedEvent) change(shard int, timestamp uint64) ChangeEvent {
 	event := ChangeEvent{Shard: shard, Ts: timestamp, Txn: stored.Txn, Writes: make([]ChangeWrite, 0, len(stored.Writes))}

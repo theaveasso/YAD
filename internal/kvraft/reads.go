@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"slices"
 	"strings"
@@ -31,7 +32,7 @@ const (
 	followerClockWait = time.Second
 )
 
-var errBadReadMode = errors.New("kvraft: read must be log, readindex, lease or follower")
+var errBadReadMode = wire.ErrBadReadMode
 
 func validReadMode(mode string) bool {
 	return mode == "" || slices.Contains([]string{ReadLog, ReadIndexed, ReadLease, ReadFollower}, mode)

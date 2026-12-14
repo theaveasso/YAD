@@ -30,7 +30,7 @@ func TestRangeMustStayInsideOneTag(t *testing.T) {
 		{"no end", KeyRange{Start: []byte(tagged + "a")}, false},
 	}
 	for _, testCase := range cases {
-		if got := testCase.keyRange.valid(); got != testCase.wantValid {
+		if got := testCase.keyRange.Valid(); got != testCase.wantValid {
 			t.Errorf("%s: valid = %v, want %v", testCase.name, got, testCase.wantValid)
 		}
 	}
@@ -53,12 +53,12 @@ func TestPrefixRangeEnd(t *testing.T) {
 		t.Fatalf("end = %q, want {ward}b", keyRange.End)
 	}
 	for _, key := range []string{"{ward}a\xff", "{ward}a\xff\x00", "{ward}a\xff\xff\xff"} {
-		if !keyRange.contains([]byte(key)) {
+		if !keyRange.Contains([]byte(key)) {
 			t.Errorf("%q not contained", key)
 		}
 	}
 	for _, key := range []string{"{ward}a", "{ward}b", "{ward}a\xfe"} {
-		if keyRange.contains([]byte(key)) {
+		if keyRange.Contains([]byte(key)) {
 			t.Errorf("%q contained", key)
 		}
 	}

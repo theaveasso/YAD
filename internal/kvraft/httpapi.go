@@ -3,6 +3,7 @@ package kvraft
 import (
 	"encoding/json"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"net/http"
 	"strconv"
@@ -29,8 +30,8 @@ type Status struct {
 }
 
 const (
-	ClientIDHeader = "X-Client-Id"
-	SequenceHeader = "X-Sequence"
+	ClientIDHeader = wire.ClientIDHeader
+	SequenceHeader = wire.SequenceHeader
 )
 
 func commandFromRequest(request *http.Request, operation string, body []byte) (Command, error) {

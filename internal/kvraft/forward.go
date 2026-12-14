@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"net"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 )
 
 const (
-	LeaderHeader     = "X-Leader-HTTP"
+	LeaderHeader     = wire.LeaderHeader
 	ForwardedHeader  = "X-YAD-Forwarded"
 	ConfigHeader     = "X-YAD-Config"
 	TxnOutcomeHeader = "X-YAD-Txn-Outcome"
