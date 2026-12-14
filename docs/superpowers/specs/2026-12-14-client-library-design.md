@@ -124,14 +124,15 @@ and returns other errors as they are. Shards are named by any key in them (a
 ### `local`
 
 ```go
-cluster, err := local.Start(ctx, local.Options{})  // 1 group of 3 replicas + a 3-replica controller
+cluster, err := local.Start(ctx, local.Options{})  // 1 group of 3 replicas, no controller
 defer cluster.Close()
 client, err := client.Dial(cluster.Addresses())
 ```
 
 It runs real servers on loopback ports: Raft over TCP, HTTP over TCP, storage
 in a temporary directory removed on `Close`. `Options` holds the number of
-groups (default 1) and the data directory (default a temporary one). It
+replicas (default 3) and the data directory (default a temporary one); several
+groups with a controller are future work. It
 reuses the same wiring as `cmd/yad-server`, extracted into a function both call,
 so the in-process cluster is the real server and not a second copy.
 
@@ -178,8 +179,9 @@ a local cluster when that is empty, does its work, and prints what it shows
   while its keys live in others: the result would be silently incomplete. `Txn`
   has `Get`, `Put`, `Delete` and `Scan`. No server endpoint is added.
 - **`local` starts no controller for one group.** One group owns every shard,
-  as `cmd/yad-server` already allows without `--controller`. With `Groups > 1`
-  it starts a controller and sets an internal token itself. `local` never
+  as `cmd/yad-server` already allows without `--controller`. Several groups,
+  with a controller and an internal token `local` sets itself, are future work
+  (the plan's optional Task 9, not built). `local` never
   includes S3, the snapshot archive or the backup admin endpoints.
 - **Read modes stay out of the public client for now.** The default
   (ReadIndex, linearizable) is the right one for the examples; the other modes

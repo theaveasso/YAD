@@ -25,7 +25,7 @@ type Config struct {
 	HTTPAddresses     map[int]string
 	RaftListener      net.Listener
 	DataDir           string
-	Controller        []string
+	Controller        *shardctrl.Client
 	InternalToken     string
 	DefaultRead       string
 	MinIsolation      kvraft.Isolation
@@ -99,14 +99,14 @@ func start(config Config, store *lsm.DB) (*Node, error) {
 
 func serverOptions(config Config) (kvraft.ServerOptions, error) {
 	options := kvraft.ServerOptions{MaxRaftStateBytes: config.MaxRaftStateBytes, Group: config.Group, DefaultRead: config.DefaultRead, MinIsolation: config.MinIsolation}
-	if len(config.Controller) == 0 {
+	if config.Controller == nil {
 		return options, nil
 	}
 	if config.InternalToken == "" {
 		return options, errors.New("a controller is set but the internal token is empty: groups need it to move shards between them")
 	}
 	options.InternalToken = config.InternalToken
-	options.Controller = shardctrl.NewClient(config.Controller)
+	options.Controller = config.Controller
 	options.ShardTransport = kvhttp.NewShardTransport(config.InternalToken)
 	for _, peerID := range peerIDs(config.RaftAddresses) {
 		options.GroupServers = append(options.GroupServers, config.HTTPAddresses[peerID])
