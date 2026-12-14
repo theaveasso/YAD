@@ -55,6 +55,8 @@ type Node struct {
 
 	replicateNow chan struct{}
 	applyNow     chan struct{}
+
+	sendingSnapshot map[int]bool
 }
 
 type persistentState struct {
@@ -91,6 +93,8 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		stopCh:        make(chan struct{}),
 		replicateNow:  make(chan struct{}, 1),
 		applyNow:      make(chan struct{}, 1),
+
+		sendingSnapshot: map[int]bool{},
 	}
 	state, err := persister.ReadState()
 	if err != nil {
@@ -591,9 +595,20 @@ func (node *Node) replicateTo(peerID int) {
 	}
 }
 
+// slowestSnapshotLink is the transfer rate a snapshot is given time for; a slower link never finishes sending one.
+const slowestSnapshotLink = 10 << 20
+
+func snapshotSendBudget(heartbeat time.Duration, size int) time.Duration {
+	return 4*heartbeat + time.Duration(size)*time.Second/slowestSnapshotLink
+}
+
 func (node *Node) sendSnapshotTo(peerID int) {
 	node.mu.Lock()
 	if node.role != Leader {
+		node.mu.Unlock()
+		return
+	}
+	if node.sendingSnapshot[peerID] {
 		node.mu.Unlock()
 		return
 	}
@@ -602,6 +617,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 		node.mu.Unlock()
 		return
 	}
+	node.sendingSnapshot[peerID] = true
 	args := InstallSnapshotArgs{
 		Term:              node.currentTerm,
 		LeaderID:          node.config.ID,
@@ -612,15 +628,16 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	sent := heartbeatSend{at: node.now(), round: node.readRound}
 	node.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*4)
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotSendBudget(node.config.HeartbeatInterval, len(snapshot)))
 	reply, err := node.transport.InstallSnapshot(ctx, peerID, args)
 	cancel()
-	if err != nil {
-		return
-	}
 
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	delete(node.sendingSnapshot, peerID)
+	if err != nil {
+		return
+	}
 	if reply.Term > node.currentTerm {
 		node.becomeFollower(reply.Term)
 		return
