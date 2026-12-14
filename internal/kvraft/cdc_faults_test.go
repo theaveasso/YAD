@@ -20,12 +20,16 @@ const feedTag = "{cdc}"
 
 type slowView struct {
 	*mapView
-	delay  *atomic.Int64
-	paused *atomic.Bool
+	delay   *atomic.Int64
+	paused  *atomic.Bool
+	blocked *atomic.Bool
 }
 
 func (view slowView) Apply(event ChangeEvent) error {
 	time.Sleep(time.Duration(view.delay.Load()))
+	if view.paused.Load() {
+		view.blocked.Store(true)
+	}
 	for view.paused.Load() {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -155,6 +159,29 @@ func compareWithDatabase(store *RemoteStore, view *mapView, name string, written
 	})
 }
 
+// waitUntilTrimmedPast returns once the slow consumer is blocked mid-batch and the feed has trimmed past every position that batch can reach.
+func waitUntilTrimmedPast(ctx context.Context, store *RemoteStore, shard int, blocked *atomic.Bool) {
+	for !blocked.Load() {
+		if pause(ctx, 20*time.Millisecond); ctx.Err() != nil {
+			return
+		}
+	}
+	clock := uint64(0)
+	for ctx.Err() == nil {
+		if batch, err := store.Changes(shard, math.MaxUint64, 1, 0, ""); err == nil {
+			clock = batch.Clock
+			break
+		}
+		pause(ctx, 50*time.Millisecond)
+	}
+	for ctx.Err() == nil {
+		if _, err := store.Changes(shard, clock, 1, 0, ""); errors.Is(err, ErrFeedTrimmed) {
+			return
+		}
+		pause(ctx, 50*time.Millisecond)
+	}
+}
+
 func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Duration, pauseSlow bool) *feedReport {
 	t.Helper()
 	cluster := newShardedCluster(t, options)
@@ -176,11 +203,11 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 	defer stopConsumers()
 	live, slow := newMapView(), newMapView()
 	liveStore, slowStore := newStore(), newStore()
-	slowPaused := &atomic.Bool{}
+	slowPaused, slowBlocked := &atomic.Bool{}, &atomic.Bool{}
 	slowDelay := &atomic.Int64{}
 	slowDelay.Store(int64(40 * time.Millisecond))
 	liveRunning := follow(consumers, liveStore, allShards(), live, report)
-	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, slowDelay, slowPaused}, report)
+	slowRunning := follow(consumers, slowStore, []int{shard}, slowView{slow, slowDelay, slowPaused, slowBlocked}, report)
 
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
@@ -211,13 +238,18 @@ func runFeedUnderFaults(t *testing.T, options ServerOptions, duration time.Durat
 			case <-time.After(wait):
 			}
 			if pauseSlow && move == 0 {
+				slowBlocked.Store(false)
 				slowPaused.Store(true)
 				select {
 				case <-ctx.Done():
+					slowPaused.Store(false)
 					return
 				case <-time.After(pauseFor):
 				}
-				time.AfterFunc(pauseFor, func() { slowPaused.Store(false) })
+				go func() {
+					defer slowPaused.Store(false)
+					waitUntilTrimmedPast(ctx, liveStore, shard, slowBlocked)
+				}()
 			}
 			config, _ := cluster.settledAt()
 			target := 1
