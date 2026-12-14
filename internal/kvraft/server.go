@@ -98,7 +98,8 @@ type Server struct {
 	waiters map[int]chan applyResult
 
 	stopMigration chan struct{}
-	stopGC        chan struct{}
+	stopLoops     chan struct{}
+	loops         sync.WaitGroup
 	closeOnce     sync.Once
 }
 
@@ -138,31 +139,38 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 			panic("kvraft: a server with a Controller needs a ShardTransport to move shards")
 		}
 	}
-	server.stopGC = make(chan struct{})
-	go server.runVersionGC(server.stopGC)
-	go server.runFeedTrim(server.stopGC)
-	go server.runProtocolGate(server.stopGC)
-	go server.runFreezeExpiry(server.stopGC)
+	server.stopLoops = make(chan struct{})
+	server.loops.Go(func() { server.runVersionGC(server.stopLoops) })
+	server.loops.Go(func() { server.runFeedTrim(server.stopLoops) })
+	server.loops.Go(func() { server.runProtocolGate(server.stopLoops) })
+	server.loops.Go(func() { server.runFreezeExpiry(server.stopLoops) })
 	if options.Controller != nil {
 		server.stopMigration = make(chan struct{})
-		go server.runMigration(server.stopMigration)
+		server.loops.Go(func() { server.runMigration(server.stopMigration) })
 	}
-	go func() {
-		for message := range applyCh {
-			server.applyMessage(message)
+	server.loops.Go(func() {
+		for {
+			select {
+			case <-server.stopLoops:
+				return
+			case message := <-applyCh:
+				server.applyMessage(message)
+			}
 		}
-	}()
+	})
 	return server
 }
 
-// Close stops the shard migration and version GC loops; the Raft node is stopped by its owner.
+// Close stops applying the Raft log and every background loop, and returns once none of them can touch the
+// store, so the owner may close it next; the Raft node is stopped by its owner.
 func (server *Server) Close() {
 	server.closeOnce.Do(func() {
-		close(server.stopGC)
+		close(server.stopLoops)
 		if server.stopMigration != nil {
 			close(server.stopMigration)
 		}
 	})
+	server.loops.Wait()
 }
 
 func (server *Server) IsLeader() bool {

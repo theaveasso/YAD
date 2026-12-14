@@ -2,6 +2,7 @@ package raft
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/rpc"
 	"sync"
@@ -14,21 +15,30 @@ type raftService struct {
 
 func (service *raftService) RequestVote(args RequestVoteArgs, reply *RequestVoteReply) error {
 	*reply = service.handler.HandleRequestVote(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) AppendEntries(args AppendEntriesArgs, reply *AppendEntriesReply) error {
 	*reply = service.handler.HandleAppendEntries(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) InstallSnapshot(args InstallSnapshotArgs, reply *InstallSnapshotReply) error {
 	*reply = service.handler.HandleInstallSnapshot(args)
-	return nil
+	return service.refusedIfStopped()
 }
 
 func (service *raftService) ReadIndex(args ReadIndexArgs, reply *ReadIndexReply) error {
 	*reply = service.handler.HandleReadIndex(args)
+	return service.refusedIfStopped()
+}
+
+var errStopped = errors.New("raft: the node is stopped")
+
+func (service *raftService) refusedIfStopped() error {
+	if node, isNode := service.handler.(*Node); isNode && node.stopped() {
+		return errStopped
+	}
 	return nil
 }
 

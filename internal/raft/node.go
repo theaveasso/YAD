@@ -126,6 +126,9 @@ func (node *Node) persistWithSnapshot(snapshot []byte) {
 }
 
 func (node *Node) save(snapshot []byte) {
+	if node.stopped() {
+		return
+	}
 	var buffer bytes.Buffer
 	saved := persistentState{CurrentTerm: node.currentTerm, VotedFor: node.votedFor, Log: node.log, SnapshotIndex: node.snapshotIndex, SnapshotTerm: node.snapshotTerm, WaitingForLeader: node.waitingForLeader}
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
@@ -169,8 +172,12 @@ func (node *Node) runApplier() {
 	}
 }
 
+// Stop ends the node. Once it returns, the node writes nothing more to its persister and answers no RPC
+// with a promise, so its owner may close the files.
 func (node *Node) Stop() {
 	node.stopOnce.Do(func() { close(node.stopCh) })
+	node.mu.Lock()
+	node.mu.Unlock()
 }
 
 func (node *Node) stopped() bool {
@@ -313,6 +320,9 @@ func (node *Node) otherPeers() []int {
 func (node *Node) HandleRequestVote(args RequestVoteArgs) RequestVoteReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	if node.stopped() {
+		return RequestVoteReply{Term: node.currentTerm}
+	}
 
 	if args.PreVote {
 		return RequestVoteReply{Term: node.currentTerm, VoteGranted: !node.waitingForLeader && node.grantPreVote(args)}
@@ -367,6 +377,9 @@ func (node *Node) HandleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 func (node *Node) handleAppendEntries(args AppendEntriesArgs) AppendEntriesReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	if node.stopped() {
+		return AppendEntriesReply{Term: node.currentTerm}
+	}
 
 	if args.Term < node.currentTerm {
 		return AppendEntriesReply{Term: node.currentTerm}
@@ -632,6 +645,9 @@ func (node *Node) Snapshot(index int, data []byte) (term int, taken bool) {
 func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapshotReply {
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	if node.stopped() {
+		return InstallSnapshotReply{Term: node.currentTerm}
+	}
 
 	if args.Term < node.currentTerm {
 		return InstallSnapshotReply{Term: node.currentTerm}
@@ -714,14 +730,18 @@ func (node *Node) applyCommitted() {
 	node.mu.Unlock()
 
 	for _, message := range toApply {
-		node.applyCh <- message
+		select {
+		case node.applyCh <- message:
+		case <-node.stopCh:
+			return
+		}
 	}
 }
 
 func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	if node.role != Leader {
+	if node.role != Leader || node.stopped() {
 		return -1, node.currentTerm, false
 	}
 	node.log = append(node.log, LogEntry{Term: node.currentTerm, Command: command})

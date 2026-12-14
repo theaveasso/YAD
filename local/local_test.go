@@ -3,8 +3,10 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,5 +71,27 @@ func TestTwoClustersRunSideBySide(t *testing.T) {
 		if value, err := store.Get([]byte("which")); err != nil || string(value) != string(rune('a'+index)) {
 			t.Fatalf("cluster %d reads %q, %v; want its own %q", index, value, err, string(rune('a'+index)))
 		}
+	}
+}
+
+func TestCloseWithWritesInFlight(t *testing.T) {
+	for range 3 {
+		cluster := startCluster(t)
+		store := kvclient.NewRemoteStore(strings.Split(cluster.Addresses(), ","))
+		var writers sync.WaitGroup
+		for writer := range 16 {
+			writers.Go(func() {
+				for write := range 400 {
+					if store.Put([]byte(fmt.Sprintf("w%d/%d", writer, write)), []byte("v")) != nil {
+						return
+					}
+				}
+			})
+		}
+		time.Sleep(300 * time.Millisecond)
+		if err := cluster.Close(); err != nil {
+			t.Fatalf("Close with writes in flight: %v", err)
+		}
+		writers.Wait()
 	}
 }
