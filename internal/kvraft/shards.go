@@ -128,9 +128,11 @@ func (server *Server) applyClientCommand(command Command) applyResult {
 	if state.isDuplicate(shard, command) {
 		return result
 	}
-	state.remember(shard, command)
 	write := TxnWrite{Key: command.Key, Value: command.Value, Delete: command.Operation == OperationDelete}
-	_, result.err = server.writeVersions(shard, []TxnWrite{write}, false)
+	if _, err := server.writeVersions(shard, []TxnWrite{write}, false); err != nil {
+		panic(err)
+	}
+	state.remember(shard, command)
 	return result
 }
 

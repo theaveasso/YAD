@@ -144,14 +144,18 @@ func (server *Server) applyCommit(command Command) applyResult {
 		return result
 	}
 	outcome := CommitOutcome{Sequence: command.Sequence}
-	outcome.Reason, result.err = server.commitConflict(command)
-	if result.err != nil {
+	reason, err := server.commitConflict(command)
+	if errors.Is(err, errFeedHole) {
+		result.err = err
 		return result
 	}
+	if err != nil {
+		panic(err)
+	}
+	outcome.Reason = reason
 	if outcome.Reason == "" && len(command.Writes) > 0 {
-		outcome.CommitTs, result.err = server.writeVersions(shard, command.Writes, true)
-		if result.err != nil {
-			return result
+		if outcome.CommitTs, err = server.writeVersions(shard, command.Writes, true); err != nil {
+			panic(err)
 		}
 	}
 	outcome.Committed = outcome.Reason == ""
