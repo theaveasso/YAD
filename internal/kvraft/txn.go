@@ -57,7 +57,8 @@ type (
 	CommitOutcome = wire.CommitOutcome
 )
 
-func routingKey(command Command) []byte {
+// RoutingKey is the key that decides which shard, and so which group, a transaction command goes to.
+func RoutingKey(command Command) []byte {
 	if len(command.Writes) > 0 {
 		return command.Writes[0].Key
 	}

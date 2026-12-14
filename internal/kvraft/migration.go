@@ -3,6 +3,7 @@ package kvraft
 import (
 	"context"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kv"
 	"log"
 	"time"
 
@@ -14,6 +15,13 @@ type ConfigSource interface {
 	Query(ctx context.Context, num int) (shardctrl.Config, error)
 	Latest(ctx context.Context) (shardctrl.Config, error)
 	Join(ctx context.Context, gid int, servers []string) error
+}
+
+// ShardPayload is a shard as it moves between groups: its stored versions and its per-client and transaction state.
+type ShardPayload struct {
+	Pairs        []kv.KV
+	LastSequence map[uint64]uint64
+	TxnState     shardTxnState
 }
 
 // ShardTransport moves shards between groups.

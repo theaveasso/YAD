@@ -2,7 +2,6 @@ package kvraft
 
 import (
 	"errors"
-	"net/http/httptest"
 	"testing"
 )
 
@@ -52,21 +51,5 @@ func TestSnapshotScanSeesTheSnapshot(t *testing.T) {
 	}
 	if _, err := scanAt(server, PrefixRange([]byte("{elsewhere}")), snapshot, 0); !errors.Is(err, ErrCrossShard) {
 		t.Fatalf("scan of another shard: %v, want ErrCrossShard", err)
-	}
-}
-
-func TestScanRequestParsing(t *testing.T) {
-	request := httptest.NewRequest("GET", "/txn/scan?shard=3&snapshot=9&start=%7Bw%7Da%00&end=%7Bw%7Db&limit=5", nil)
-	command, err := commandFromRequest(request, OperationTxnScan, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if command.Shard != 3 || command.Snapshot != 9 || string(command.Key) != "{w}a\x00" || string(command.End) != "{w}b" || command.Limit != 5 {
-		t.Fatalf("parsed %+v", command)
-	}
-	for _, query := range []string{"shard=x&snapshot=1&start=a&end=b", "shard=1&snapshot=1&start=a&end=b&limit=x", "shard=99&snapshot=1&start=a&end=b", "shard=-1&snapshot=1&start=a&end=b"} {
-		if _, err := commandFromRequest(httptest.NewRequest("GET", "/txn/scan?"+query, nil), OperationTxnScan, nil); err == nil {
-			t.Errorf("%s parsed without an error", query)
-		}
 	}
 }

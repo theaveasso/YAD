@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"io"
 	"net/http"
 	"os/exec"
@@ -31,7 +32,7 @@ func takeBackup(t *testing.T) backup.Manifest {
 		t.Fatal("YAD_INTERNAL_TOKEN not in the environment or .env")
 	}
 	request, _ := http.NewRequest(http.MethodPost, "http://"+clientAddress+"/admin/backup?label=e2e", nil)
-	request.Header.Set(kvraft.InternalTokenHeader, token)
+	request.Header.Set(kvhttp.InternalTokenHeader, token)
 	response, err := (&http.Client{Timeout: 3 * time.Minute}).Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +151,7 @@ func TestE2EFullClusterRestoreFromBackup(t *testing.T) {
 	served := map[int]int{}
 	for _, group := range dataGroups(t) {
 		leaderPod, _ := waitForGroupLeader(t, group, 1)
-		var status kvraft.Status
+		var status kvhttp.Status
 		for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
 			if status, err = podStatus(leaderPod); err == nil && status.Leader && len(status.Moving) == 0 && status.ConfigNum >= configBefore.Num {
 				break

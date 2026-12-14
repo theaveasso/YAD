@@ -1,9 +1,10 @@
-package kvraft
+package kvhttp
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvraft"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,10 +24,10 @@ const (
 	raftTermHeader  = "X-YAD-Raft-Term"
 )
 
-func registerBackupHandlers(mux *http.ServeMux, server *Server, selfID int, peerHTTP map[int]string) {
+func registerBackupHandlers(mux *http.ServeMux, server *kvraft.Server, selfID int, peerHTTP map[int]string) {
 	proposed := func(step func(context.Context, string) error) http.HandlerFunc {
 		return func(response http.ResponseWriter, request *http.Request) {
-			if !server.internalTokenValid(request) {
+			if !internalTokenValid(server, request) {
 				http.Error(response, "missing or wrong internal token", http.StatusForbidden)
 				return
 			}
@@ -34,12 +35,12 @@ func registerBackupHandlers(mux *http.ServeMux, server *Server, selfID int, peer
 			switch {
 			case err == nil:
 				response.WriteHeader(http.StatusNoContent)
-			case errors.Is(err, ErrNotLeader):
-				if leaderID := server.node.LeaderID(); leaderID != selfID {
+			case errors.Is(err, kvraft.ErrNotLeader):
+				if leaderID := server.LeaderID(); leaderID != selfID {
 					response.Header().Set(LeaderHeader, peerHTTP[leaderID])
 				}
 				http.Error(response, err.Error(), http.StatusMisdirectedRequest)
-			case errors.Is(err, ErrBackupNotEnabled):
+			case errors.Is(err, kvraft.ErrBackupNotEnabled):
 				http.Error(response, err.Error(), http.StatusPreconditionFailed)
 			default:
 				http.Error(response, err.Error(), http.StatusServiceUnavailable)
@@ -49,7 +50,7 @@ func registerBackupHandlers(mux *http.ServeMux, server *Server, selfID int, peer
 	mux.HandleFunc("POST "+freezePath, proposed(server.FreezeForBackup))
 	mux.HandleFunc("POST "+thawPath, proposed(server.ThawAfterBackup))
 	mux.HandleFunc("GET "+capturePath, func(response http.ResponseWriter, request *http.Request) {
-		if !server.internalTokenValid(request) {
+		if !internalTokenValid(server, request) {
 			http.Error(response, "missing or wrong internal token", http.StatusForbidden)
 			return
 		}

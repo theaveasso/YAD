@@ -1,6 +1,7 @@
 package kvraft
 
 import (
+	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,7 @@ func newHTTPClusterWith(t *testing.T, options ServerOptions) *httpCluster {
 		peerHTTP[id] = unstarted[id].Listener.Addr().String()
 	}
 	for _, id := range cluster.peers {
-		handler := NewHTTPHandler(cluster.currentServers()[id], id, peerHTTP)
+		handler := httpForTest.newHandler(cluster.currentServers()[id], id, peerHTTP)
 		cluster.handlers = append(cluster.handlers, handler)
 		unstarted[id].Config.Handler = handler
 		unstarted[id].Start()
@@ -101,18 +102,18 @@ func TestFollowerForwardsGet(t *testing.T) {
 
 func TestForwardedRequestIsNotForwardedAgain(t *testing.T) {
 	cluster := newHTTPCluster(t)
-	status, body, headers := send(t, "GET", cluster.followerURL()+"/kv/color", "", map[string]string{ForwardedHeader: "1"})
+	status, body, headers := send(t, "GET", cluster.followerURL()+"/kv/color", "", map[string]string{wire.ForwardedHeader: "1"})
 	if status != http.StatusMisdirectedRequest {
 		t.Fatalf("already-forwarded GET on a follower: %d %q, want 421", status, body)
 	}
-	if headers.Get(LeaderHeader) == "" {
+	if headers.Get(wire.LeaderHeader) == "" {
 		t.Fatal("421 without the X-Leader-HTTP header")
 	}
 }
 
 func TestForwardKeepsClientHeaders(t *testing.T) {
 	cluster := newHTTPCluster(t)
-	retry := map[string]string{ClientIDHeader: "77", SequenceHeader: "1"}
+	retry := map[string]string{wire.ClientIDHeader: "77", wire.SequenceHeader: "1"}
 	follower := cluster.followerURL()
 	if status, body, _ := send(t, "PUT", follower+"/kv/color", "v1", retry); status != http.StatusNoContent {
 		t.Fatalf("first PUT: %d %q, want 204", status, body)

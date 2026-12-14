@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"log"
 	"net/http"
 	"regexp"
@@ -21,7 +22,7 @@ var backupLabel = regexp.MustCompile(`^[a-z0-9]{1,20}$`)
 func newCoordinator(controller *shardctrl.Client, objects backup.ObjectStore, token string) backup.Coordinator {
 	return backup.Coordinator{
 		Configs:       controller,
-		Groups:        kvraft.NewBackupGroupClient(token),
+		Groups:        kvhttp.NewBackupGroupClient(token),
 		Store:         objects,
 		Inspect:       kvraft.InspectSnapshot,
 		StorageFormat: kvraft.SnapshotFormat,
@@ -32,7 +33,7 @@ func withBackupAdmin(handler http.Handler, coordinator backup.Coordinator, token
 	mux := http.NewServeMux()
 	mux.Handle("/", handler)
 	mux.HandleFunc("POST /admin/backup", func(response http.ResponseWriter, request *http.Request) {
-		given := request.Header.Get(kvraft.InternalTokenHeader)
+		given := request.Header.Get(kvhttp.InternalTokenHeader)
 		if token == "" || subtle.ConstantTimeCompare([]byte(given), []byte(token)) != 1 {
 			http.Error(response, "missing or wrong internal token", http.StatusForbidden)
 			return

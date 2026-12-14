@@ -12,7 +12,7 @@ func (server *Server) applyHold(command Command) applyResult {
 	result := applyResult{requestID: command.RequestID}
 	shard := command.Shard
 	if shard < 0 || shard >= len(server.state.Txn) || command.ClientID == 0 {
-		result.err = errBadFeedRequest
+		result.err = wire.ErrBadFeedRequest
 		return result
 	}
 	if !server.state.serves(shard) {

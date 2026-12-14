@@ -2,6 +2,7 @@ package kvraft
 
 import (
 	"context"
+	"github.com/theaveasso/YAD/internal/shardctrl"
 	"github.com/theaveasso/YAD/internal/wire"
 	"io"
 	"math/rand/v2"
@@ -134,7 +135,7 @@ func NewServer(node *raft.Node, store kv.Store, applyCh <-chan raft.ApplyMsg, pe
 	if options.Controller != nil {
 		server.state = newGroupState()
 		if server.options.ShardTransport == nil {
-			server.options.ShardTransport = NewHTTPShardTransport(server.options.InternalToken)
+			panic("kvraft: a server with a Controller needs a ShardTransport to move shards")
 		}
 	}
 	server.stopGC = make(chan struct{})
@@ -198,7 +199,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 			return nil, ErrRangesNotEnabled
 		}
 	}
-	if !validReadMode(command.Read) {
+	if !ValidReadMode(command.Read) {
 		return nil, errBadReadMode
 	}
 	if command.Operation == OperationChanges || command.Operation == OperationChangesSnapshot {
@@ -207,7 +208,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationHoldSnapshot {
 		command.ProposedAt = time.Now().UnixNano()
 	}
-	shard := commandShard(command)
+	shard := CommandShard(command)
 	if command.Operation == OperationTxnScan {
 		return server.unloggedRead(ctx, command, func() ([]byte, error) { return server.readScan(command) })
 	}
@@ -225,7 +226,7 @@ func (server *Server) Execute(ctx context.Context, command Command) ([]byte, err
 	if command.Operation == OperationGet {
 		return server.linearizableGet(ctx, command)
 	}
-	return server.submit(ctx, command)
+	return server.Submit(ctx, command)
 }
 
 func (server *Server) serves(shard int) bool {
@@ -234,7 +235,8 @@ func (server *Server) serves(shard int) bool {
 	return server.state.serves(shard)
 }
 
-func (server *Server) submit(ctx context.Context, command Command) ([]byte, error) {
+// Submit proposes command through Raft and waits until it is applied, skipping the leader and shard checks Execute makes.
+func (server *Server) Submit(ctx context.Context, command Command) ([]byte, error) {
 	command.RequestID = rand.Uint64()
 	encoded, err := encodeCommand(command)
 	if err != nil {
@@ -341,4 +343,13 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 	}
 	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
+}
+
+// CommandShard is the shard a command acts on: the one it names, or the one its key hashes to.
+func CommandShard(command Command) int {
+	switch command.Operation {
+	case OperationChanges, OperationChangesSnapshot, OperationHoldSnapshot, OperationTxnScan:
+		return command.Shard
+	}
+	return shardctrl.ShardOf(command.Key)
 }

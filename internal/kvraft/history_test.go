@@ -102,7 +102,7 @@ func (run *historyRun) finish(txn *historyTxn, isolation Isolation) {
 	command := txn.command
 	command.Operation, command.Shard, command.Snapshot, command.Isolation = OperationCommit, taggedShard(), txn.snapshot, isolation
 	command.ClientID, command.Sequence = uint64(run.nextID)+uint64(len(run.history))*1000, 1
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	result := run.server.applyCommand(command)
 	var outcome CommitOutcome
 	if result.err != nil || json.Unmarshal(result.value, &outcome) != nil {
@@ -110,7 +110,7 @@ func (run *historyRun) finish(txn *historyTxn, isolation Isolation) {
 	}
 	txn.record.Committed, txn.record.CommitTs = outcome.Committed, outcome.CommitTs
 	if outcome.Committed {
-		run.outcomes[txnCommitted]++
+		run.outcomes["committed"]++
 	} else {
 		run.outcomes[outcome.Reason]++
 	}

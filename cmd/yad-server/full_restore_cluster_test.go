@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"io"
 	"io/fs"
 	"net/http"
@@ -109,7 +110,7 @@ func (cluster *restoreCluster) tool(arguments ...string) (string, error) {
 	return string(output), err
 }
 
-func (cluster *restoreCluster) groupLeader(gid int, timeout time.Duration) (kvraft.Status, bool) {
+func (cluster *restoreCluster) groupLeader(gid int, timeout time.Duration) (kvhttp.Status, bool) {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		for _, process := range cluster.groups[gid] {
@@ -119,10 +120,10 @@ func (cluster *restoreCluster) groupLeader(gid int, timeout time.Duration) (kvra
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return kvraft.Status{}, false
+	return kvhttp.Status{}, false
 }
 
-func (cluster *restoreCluster) waitForStatus(gid int, what string, condition func(kvraft.Status) bool) kvraft.Status {
+func (cluster *restoreCluster) waitForStatus(gid int, what string, condition func(kvhttp.Status) bool) kvhttp.Status {
 	cluster.t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
@@ -132,13 +133,13 @@ func (cluster *restoreCluster) waitForStatus(gid int, what string, condition fun
 		time.Sleep(100 * time.Millisecond)
 	}
 	cluster.t.Fatalf("group %d: %s never happened within 20 s", gid, what)
-	return kvraft.Status{}
+	return kvhttp.Status{}
 }
 
 func (cluster *restoreCluster) postBackup(address string) backup.Manifest {
 	cluster.t.Helper()
 	request, _ := http.NewRequest(http.MethodPost, "http://"+address+"/admin/backup?label=test", nil)
-	request.Header.Set(kvraft.InternalTokenHeader, restoreTestToken)
+	request.Header.Set(kvhttp.InternalTokenHeader, restoreTestToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		cluster.t.Fatal(err)
@@ -220,12 +221,12 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	cluster.controllers = cluster.startRole([]string{"--role", "controller"})
 	controllerArgument := "--controller=" + cluster.controllerFlag()
 	cluster.groups[1] = cluster.startRole([]string{"--group", "1", controllerArgument})
-	cluster.waitForStatus(1, "12 shards", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Shards) == 12 })
+	cluster.waitForStatus(1, "12 shards", func(nodeStatus kvhttp.Status) bool { return len(nodeStatus.Shards) == 12 })
 	cluster.groups[2] = cluster.startRole([]string{"--group", "2", controllerArgument})
-	cluster.waitForStatus(2, "6 shards", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Shards) == 6 })
-	cluster.waitForStatus(1, "6 shards", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Shards) == 6 })
-	cluster.waitForStatus(2, "protocol 2", func(nodeStatus kvraft.Status) bool { return nodeStatus.Protocol >= 2 })
-	cluster.waitForStatus(1, "protocol 2", func(nodeStatus kvraft.Status) bool { return nodeStatus.Protocol >= 2 })
+	cluster.waitForStatus(2, "6 shards", func(nodeStatus kvhttp.Status) bool { return len(nodeStatus.Shards) == 6 })
+	cluster.waitForStatus(1, "6 shards", func(nodeStatus kvhttp.Status) bool { return len(nodeStatus.Shards) == 6 })
+	cluster.waitForStatus(2, "protocol 2", func(nodeStatus kvhttp.Status) bool { return nodeStatus.Protocol >= 2 })
+	cluster.waitForStatus(1, "protocol 2", func(nodeStatus kvhttp.Status) bool { return nodeStatus.Protocol >= 2 })
 
 	client := kvclient.NewRemoteStore(dataAddresses(cluster))
 	putNumbered(t, client, "before", 200)
@@ -264,7 +265,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	groupClient := kvraft.NewBackupGroupClient(restoreTestToken)
+	groupClient := kvhttp.NewBackupGroupClient(restoreTestToken)
 	holdCtx, cancelHold := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelHold()
 	if err := groupClient.Freeze(holdCtx, httpAddressesOf(cluster.groups[receiver]), "test-hold"); err != nil {
@@ -273,7 +274,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	if err := controller.Move(ctx, movingShard, receiver); err != nil {
 		t.Fatal(err)
 	}
-	cluster.waitForStatus(owner, "shard in handoff", func(nodeStatus kvraft.Status) bool { return nodeStatus.Moving[movingShard] == "handoff" })
+	cluster.waitForStatus(owner, "shard in handoff", func(nodeStatus kvhttp.Status) bool { return nodeStatus.Moving[movingShard] == "handoff" })
 
 	if output, err := cluster.tool("--restore-from-s3", "nothing-yet"); err == nil {
 		t.Fatalf("a restore from a backup that doesn't exist succeeded:\n%s", output)
@@ -331,14 +332,14 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	}
 	restoredAt := time.Now()
 	cluster.startEvery()
-	cluster.waitForStatus(receiver, "the half-done move finishes after the restore", func(nodeStatus kvraft.Status) bool {
+	cluster.waitForStatus(receiver, "the half-done move finishes after the restore", func(nodeStatus kvhttp.Status) bool {
 		return slices.Contains(nodeStatus.Shards, movingShard) && len(nodeStatus.Moving) == 0
 	})
 	t.Logf("restored: leaders elected and the half-done move finished %v after the pods started", time.Since(restoredAt).Round(time.Millisecond))
 
 	served := map[int]int{}
 	for _, gid := range []int{1, 2} {
-		leaderStatus := cluster.waitForStatus(gid, "settled", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Moving) == 0 })
+		leaderStatus := cluster.waitForStatus(gid, "settled", func(nodeStatus kvhttp.Status) bool { return len(nodeStatus.Moving) == 0 })
 		if leaderStatus.Incarnation != current.ID {
 			t.Fatalf("group %d's leader is in incarnation %q, want %q", gid, leaderStatus.Incarnation, current.ID)
 		}
@@ -453,7 +454,7 @@ func TestFullClusterRestoreFromS3(t *testing.T) {
 	os.RemoveAll(wiped.dataDir)
 	wiped.setDataDir(t.TempDir())
 	wiped.start(t)
-	leaderStatus := cluster.waitForStatus(1, "a leader", func(kvraft.Status) bool { return true })
+	leaderStatus := cluster.waitForStatus(1, "a leader", func(kvhttp.Status) bool { return true })
 	leaderCommit, _ := metricValue(cluster.groups[1][leaderStatus.ID].httpAddr, `yad_raft_commit_index{group="1"}`)
 	waitForMetric(t, wiped.httpAddr, `yad_raft_last_applied{group="1"}`, func(value float64) bool { return value >= leaderCommit }, "caught up after a second wipe")
 	t.Log("a node wiped again after the restore waited for the leader and caught up (its fresh start was already claimed)")
@@ -467,7 +468,7 @@ func restoreAgain(t *testing.T, cluster *restoreCluster, first backup.Restore) {
 	client := kvclient.NewRemoteStore(dataAddresses(cluster))
 	putNumbered(t, client, "second", 50)
 	for _, gid := range []int{1, 2} {
-		cluster.waitForStatus(gid, "settled", func(nodeStatus kvraft.Status) bool { return len(nodeStatus.Moving) == 0 })
+		cluster.waitForStatus(gid, "settled", func(nodeStatus kvhttp.Status) bool { return len(nodeStatus.Moving) == 0 })
 	}
 	manifest := cluster.postBackup(cluster.groups[1][0].httpAddr)
 	cluster.destroyEveryDisk()
@@ -481,7 +482,7 @@ func restoreAgain(t *testing.T, cluster *restoreCluster, first backup.Restore) {
 	}
 	cluster.startEvery()
 	for _, gid := range []int{1, 2} {
-		cluster.waitForStatus(gid, "the second incarnation", func(nodeStatus kvraft.Status) bool {
+		cluster.waitForStatus(gid, "the second incarnation", func(nodeStatus kvhttp.Status) bool {
 			return nodeStatus.Incarnation == second.ID && len(nodeStatus.Moving) == 0
 		})
 	}

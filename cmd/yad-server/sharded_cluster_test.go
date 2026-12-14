@@ -2,15 +2,15 @@ package main
 
 import (
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvclient"
-	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
-func waitForShards(t *testing.T, processes []*clusterProcess, minimumConfig, wantShards int) kvraft.Status {
+func waitForShards(t *testing.T, processes []*clusterProcess, minimumConfig, wantShards int) kvhttp.Status {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
@@ -22,7 +22,7 @@ func waitForShards(t *testing.T, processes []*clusterProcess, minimumConfig, wan
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("no leader serving %d shards at config >= %d within 20s", wantShards, minimumConfig)
-	return kvraft.Status{}
+	return kvhttp.Status{}
 }
 
 func TestShardedProcessesMoveShardsToANewGroup(t *testing.T) {

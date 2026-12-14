@@ -132,7 +132,7 @@ func TestRangeValidationFailsClosedOnAFeedHole(t *testing.T) {
 	}
 	command := Command{Operation: OperationCommit, Shard: taggedShard(), Snapshot: snapshot, Isolation: IsolationSerializable, ClientID: 9, Sequence: 1,
 		Writes: []TxnWrite{{Key: []byte(tagged + "booking/frank"), Value: []byte("x")}}, ReadRanges: []KeyRange{bookings()}}
-	command.Key = routingKey(command)
+	command.Key = RoutingKey(command)
 	result := server.applyCommand(command)
 	if !errors.Is(result.err, errFeedHole) {
 		t.Fatalf("commit over a feed hole = %s, %v; want errFeedHole", result.value, result.err)
@@ -184,7 +184,7 @@ func TestOversizedCommitsAreRefusedBeforeTheLogAndAtApply(t *testing.T) {
 	base := func() Command {
 		command := Command{Operation: OperationCommit, Shard: taggedShard(), Isolation: IsolationSerializable, ClientID: 11, Sequence: 1,
 			Writes: []TxnWrite{{Key: []byte(tagged + "x"), Value: []byte("1")}}}
-		command.Key = routingKey(command)
+		command.Key = RoutingKey(command)
 		return command
 	}
 	tooManyRanges := base()

@@ -236,8 +236,8 @@ func TestOversizedCommitIsA400(t *testing.T) {
 	}
 	body, _ := json.Marshal(request)
 	post, _ := http.NewRequest(http.MethodPost, cluster.urls[cluster.followerID()]+"/txn/commit", bytes.NewReader(body))
-	post.Header.Set(ClientIDHeader, "77")
-	post.Header.Set(SequenceHeader, "1")
+	post.Header.Set(wire.ClientIDHeader, "77")
+	post.Header.Set(wire.SequenceHeader, "1")
 	response, err := http.DefaultClient.Do(post)
 	if err != nil {
 		t.Fatal(err)

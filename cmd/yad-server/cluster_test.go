@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"net"
 	"net/http"
 	"os"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvclient"
-	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
 type clusterProcess struct {
@@ -120,8 +120,8 @@ func (process *clusterProcess) kill() {
 	}
 }
 
-func status(address string) (kvraft.Status, error) {
-	var nodeStatus kvraft.Status
+func status(address string) (kvhttp.Status, error) {
+	var nodeStatus kvhttp.Status
 	client := http.Client{Timeout: 300 * time.Millisecond}
 	response, err := client.Get("http://" + address + "/status")
 	if err != nil {

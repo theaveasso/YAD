@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"log"
 	"net"
 	"net/http"
@@ -209,6 +210,7 @@ func run(settings nodeSettings) error {
 		}
 		controllerClient = shardctrl.NewClient(strings.Split(settings.controller, ","))
 		options.Controller = controllerClient
+		options.ShardTransport = kvhttp.NewShardTransport(options.InternalToken)
 		for _, peerID := range resolved.peerIDs {
 			options.GroupServers = append(options.GroupServers, resolved.httpAddresses[peerID])
 		}
@@ -251,7 +253,7 @@ func run(settings nodeSettings) error {
 	defer node.Stop()
 
 	log.Printf("node %d of group %d: raft on %s, http on %s, data in %s", id, settings.group, resolved.raftListen, resolved.httpListen, dataDir)
-	handler := kvraft.NewHTTPHandler(server, id, resolved.httpAddresses)
+	handler := kvhttp.NewHandler(server, id, resolved.httpAddresses)
 	if objects != nil && controllerClient != nil {
 		handler = withBackupAdmin(handler, newCoordinator(controllerClient, objects, options.InternalToken), options.InternalToken)
 	}

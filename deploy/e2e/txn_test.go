@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"net/http"
 	"strconv"
 	"testing"
@@ -83,7 +84,7 @@ func waitForRangedCommits(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("pods behind 127.0.0.1:8080 still report a protocol below the one ranged commits need")
 		}
-		var status kvraft.Status
+		var status kvhttp.Status
 		response, err := http.Get("http://" + clientAddress + "/status")
 		if err == nil {
 			err = json.NewDecoder(response.Body).Decode(&status)

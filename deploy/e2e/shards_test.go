@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvclient"
-	"github.com/theaveasso/YAD/internal/kvraft"
 	"github.com/theaveasso/YAD/internal/linearizability"
 	"github.com/theaveasso/YAD/internal/shardctrl"
 )
@@ -101,7 +101,7 @@ func getWithoutForwarding(t *testing.T, address, key string) (int, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set(kvraft.ForwardedHeader, "1")
+	request.Header.Set(kvhttp.ForwardedHeader, "1")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return 0, err.Error()

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/theaveasso/YAD/internal/kvhttp"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -14,7 +15,6 @@ import (
 	"time"
 
 	"github.com/theaveasso/YAD/internal/kvclient"
-	"github.com/theaveasso/YAD/internal/kvraft"
 )
 
 const (
@@ -33,14 +33,14 @@ func kubectl(t *testing.T, arguments ...string) string {
 	return string(output)
 }
 
-func podStatus(podName string) (kvraft.Status, error) {
+func podStatus(podName string) (kvhttp.Status, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "kubectl", "--context", kubeContext, "exec", podName, "--", "wget", "-qO-", "-T", "1", "localhost:8000/status").Output()
 	if err != nil {
-		return kvraft.Status{}, err
+		return kvhttp.Status{}, err
 	}
-	var status kvraft.Status
+	var status kvhttp.Status
 	err = json.Unmarshal(output, &status)
 	return status, err
 }
@@ -84,13 +84,13 @@ func allPods(t *testing.T) []string {
 	return pods
 }
 
-func groupLeader(group int) (string, kvraft.Status) {
+func groupLeader(group int) (string, kvhttp.Status) {
 	for _, podName := range groupPods(group) {
 		if status, err := podStatus(podName); err == nil && status.Leader {
 			return podName, status
 		}
 	}
-	return "", kvraft.Status{}
+	return "", kvhttp.Status{}
 }
 
 func waitForGroupLeader(t *testing.T, group, minimumTerm int) (leaderPod string, term int) {

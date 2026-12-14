@@ -107,7 +107,7 @@ func TestMovedFeedStartsAtTheWatermark(t *testing.T) {
 	for _, server := range []*Server{oldOwner, newOwner} {
 		server.applyCommand(Command{Operation: OperationReconfigure, Config: splitConfig(2, 1, 2)})
 	}
-	payload, err := oldOwner.shardForTransfer(2, shard)
+	payload, err := oldOwner.ShardForTransfer(2, shard)
 	if err != nil {
 		t.Fatal(err)
 	}

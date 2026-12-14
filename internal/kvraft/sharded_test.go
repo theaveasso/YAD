@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/theaveasso/YAD/internal/kvclient"
+	"github.com/theaveasso/YAD/internal/wire"
 	"net/http"
 	"strconv"
 	"strings"
@@ -107,9 +108,9 @@ func TestForwardedRequestToTheWrongGroupGets409(t *testing.T) {
 	config := cluster.waitSettled(10 * time.Second)
 	key := keyInShard(shardsOf(config, 2)[0])
 	leader := first.leader()
-	status, _, header := send(t, "GET", "http://"+first.addresses[leader]+"/kv/"+string(key), "", map[string]string{ForwardedHeader: "1"})
-	if status != http.StatusConflict || header.Get(ConfigHeader) != strconv.Itoa(config.Num) {
-		t.Fatalf("forwarded GET of a group 2 key on group 1's leader: %d, config header %q; want 409 and %d", status, header.Get(ConfigHeader), config.Num)
+	status, _, header := send(t, "GET", "http://"+first.addresses[leader]+"/kv/"+string(key), "", map[string]string{wire.ForwardedHeader: "1"})
+	if status != http.StatusConflict || header.Get(wire.ConfigHeader) != strconv.Itoa(config.Num) {
+		t.Fatalf("forwarded GET of a group 2 key on group 1's leader: %d, config header %q; want 409 and %d", status, header.Get(wire.ConfigHeader), config.Num)
 	}
 }
 
@@ -231,8 +232,8 @@ func TestMigrationDuringLeaderChanges(t *testing.T) {
 func sendAs(t *testing.T, method, address, key, value string, clientID, sequence int) (int, string) {
 	t.Helper()
 	status, body, _ := send(t, method, "http://"+address+"/kv/"+key, value, map[string]string{
-		ClientIDHeader: strconv.Itoa(clientID),
-		SequenceHeader: strconv.Itoa(sequence),
+		wire.ClientIDHeader: strconv.Itoa(clientID),
+		wire.SequenceHeader: strconv.Itoa(sequence),
 	})
 	return status, strings.TrimSpace(body)
 }

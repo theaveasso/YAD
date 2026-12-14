@@ -32,9 +32,13 @@ const (
 	followerClockWait = time.Second
 )
 
+// LatencyBoundsSeconds are the histogram buckets of request latency.
+var LatencyBoundsSeconds = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1}
+
 var errBadReadMode = wire.ErrBadReadMode
 
-func validReadMode(mode string) bool {
+// ValidReadMode reports whether mode is empty or one of log, readindex, lease and follower.
+func ValidReadMode(mode string) bool {
 	return mode == "" || slices.Contains([]string{ReadLog, ReadIndexed, ReadLease, ReadFollower}, mode)
 }
 
@@ -54,7 +58,7 @@ type readStats struct {
 func newReadStats() *readStats {
 	stats := &readStats{counts: map[[2]string]int64{}, latencies: map[string]*metrics.LatencyHistogram{}}
 	for _, path := range []string{pathLog, pathReadIndex, pathLease, pathFollower} {
-		stats.latencies[path] = metrics.NewLatencyHistogram(latencyBoundsSeconds...)
+		stats.latencies[path] = metrics.NewLatencyHistogram(LatencyBoundsSeconds...)
 	}
 	return stats
 }
@@ -180,7 +184,7 @@ func (server *Server) getByMode(ctx context.Context, command Command) ([]byte, s
 	onLeader := server.IsLeader()
 	switch {
 	case mode == ReadLog:
-		value, err := server.submit(ctx, command)
+		value, err := server.Submit(ctx, command)
 		return value, pathLog, err
 	case mode != ReadFollower && !onLeader:
 		return nil, "", ErrNotLeader
@@ -201,7 +205,7 @@ func (server *Server) getByMode(ctx context.Context, command Command) ([]byte, s
 	index, err := server.readIndex(ctx)
 	switch {
 	case errors.Is(err, raft.ErrLeaderNotReady) && onLeader:
-		value, err := server.submit(ctx, command)
+		value, err := server.Submit(ctx, command)
 		return value, pathLog, err
 	case err != nil:
 		return nil, "", ErrNotLeader

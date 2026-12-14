@@ -73,7 +73,7 @@ func TestFreezeLeavesTheDuplicateTableAlone(t *testing.T) {
 	put(server, "k", "1", 7, 1)
 	freeze(server, "b1", time.Now())
 	put(server, "k", "2", 7, 2)
-	shard := commandShard(Command{Key: []byte("k")})
+	shard := CommandShard(Command{Key: []byte("k")})
 	if last := server.state.LastSequence[shard][7]; last != 1 {
 		t.Fatalf("a refused put moved client 7's last sequence to %d", last)
 	}
@@ -251,7 +251,7 @@ func TestBackupGroupClientFreezesCapturesAndThaws(t *testing.T) {
 	}
 	follower := cluster.followerID()
 	ordered := append([]string{servers[follower]}, servers...)
-	client := NewBackupGroupClient("test-token")
+	client := httpForTest.newBackupGroupClient("test-token")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	store := kvclient.NewRemoteStore(servers)
@@ -302,7 +302,7 @@ func TestBackupGroupClientFreezesCapturesAndThaws(t *testing.T) {
 		}
 	}
 
-	wrongToken := NewBackupGroupClient("wrong")
+	wrongToken := httpForTest.newBackupGroupClient("wrong")
 	if err := wrongToken.Freeze(ctx, servers, "b2"); err == nil {
 		t.Fatal("a freeze with the wrong token was accepted")
 	}
