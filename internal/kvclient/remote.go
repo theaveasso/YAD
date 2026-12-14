@@ -55,7 +55,11 @@ func NewRemoteStore(addresses []string) *RemoteStore {
 }
 
 func keyPath(key []byte) string {
-	return "/kv/" + url.PathEscape(string(key))
+	escaped := url.PathEscape(string(key))
+	if strings.Trim(escaped, ".") == "" {
+		escaped = strings.ReplaceAll(escaped, ".", "%2E")
+	}
+	return "/kv/" + escaped
 }
 
 func (store *RemoteStore) Get(key []byte) ([]byte, error) {

@@ -55,7 +55,7 @@ func TestPutGetDelete(t *testing.T) {
 
 func TestKeysWithAwkwardCharactersRoundTrip(t *testing.T) {
 	client, ctx := dial(t), context.Background()
-	for _, key := range []string{"a/b", "with space", "100%", "{x}y", "ключ", "a?b=c&d", "#hash"} {
+	for _, key := range []string{"a/b", "with space", "100%", "{x}y", "ключ", "a?b=c&d", "#hash", ".", "..", "...", "a/../b"} {
 		if err := client.Put(ctx, key, []byte("value of "+key)); err != nil {
 			t.Fatalf("Put(%q): %v", key, err)
 		}
