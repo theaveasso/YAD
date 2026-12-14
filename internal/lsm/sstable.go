@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 )
 
@@ -56,7 +57,7 @@ func WriteSSTable(path string, iterator Iterator, expectedKeys int) (int, error)
 		os.Remove(temporaryPath)
 		return 0, err
 	}
-	return written, nil
+	return written, syncDirectory(filepath.Dir(path))
 }
 
 func writeSSTableBody(file *os.File, iterator Iterator, expectedKeys int) (int, error) {

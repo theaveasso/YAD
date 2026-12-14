@@ -158,7 +158,10 @@ func (db *DB) writeManifest() error {
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(temporaryPath, db.path(manifestFileName))
+	if err := os.Rename(temporaryPath, db.path(manifestFileName)); err != nil {
+		return err
+	}
+	return syncDirectory(db.directory)
 }
 
 func (db *DB) startFreshWAL() error {
@@ -176,7 +179,7 @@ func (db *DB) startFreshWAL() error {
 		return err
 	}
 	db.wal = wal
-	return nil
+	return syncDirectory(db.directory)
 }
 
 func (db *DB) flushLocked() error {
