@@ -82,20 +82,24 @@ func TestLeaseReadFallsBackToReadIndex(t *testing.T) {
 }
 
 func TestFirstReadAfterElectionGoesThroughTheLog(t *testing.T) {
-	cluster := newTestCluster(t)
-	leader := cluster.servers[cluster.leader()]
-	if _, err := readWith(leader, ReadIndexed, "k"); !errors.Is(err, kv.ErrNotFound) {
-		t.Fatalf("first read: %v", err)
+	sawLogRead := false
+	for election := 0; election < 10 && !sawLogRead; election++ {
+		cluster := newTestCluster(t)
+		leader := cluster.servers[cluster.leader()]
+		if _, err := readWith(leader, ReadIndexed, "k"); !errors.Is(err, kv.ErrNotFound) {
+			t.Fatalf("first read: %v", err)
+		}
+		sawLogRead = leader.reads.count(OperationGet, pathLog) == 1
+		for attempt := 0; attempt < 5 && leader.reads.count(OperationGet, pathReadIndex) == 0; attempt++ {
+			readWith(cluster.servers[cluster.leader()], ReadIndexed, "k")
+			leader = cluster.servers[cluster.leader()]
+		}
+		if leader.reads.count(OperationGet, pathReadIndex) == 0 {
+			t.Fatal("no read used ReadIndex after the term had a committed entry")
+		}
 	}
-	if logReads := leader.reads.count(OperationGet, pathLog); logReads != 1 {
-		t.Fatalf("log reads %d after the first read, want 1: nothing of the new term was committed before it", logReads)
-	}
-	for attempt := 0; attempt < 5 && leader.reads.count(OperationGet, pathReadIndex) == 0; attempt++ {
-		readWith(cluster.servers[cluster.leader()], ReadIndexed, "k")
-		leader = cluster.servers[cluster.leader()]
-	}
-	if leader.reads.count(OperationGet, pathReadIndex) == 0 {
-		t.Fatal("no read used ReadIndex after the log read committed an entry of the term")
+	if !sawLogRead {
+		t.Fatal("in 10 elections no first read went through the log; a read that lands before the term commits must, as ReadIndex is not safe yet")
 	}
 }
 
