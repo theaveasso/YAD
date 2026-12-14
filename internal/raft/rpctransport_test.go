@@ -178,3 +178,26 @@ func TestRPCTransportCountsLateRepliesAsHeard(t *testing.T) {
 		t.Fatalf("the peer saw %d connections, want 1: it answers every call, only 50 ms after the caller stopped waiting", count)
 	}
 }
+
+func TestALateReplyIsNotReadAfterTheCallerGaveUp(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go ServeRPC(listener, alwaysSlowAppend{})
+
+	transport := NewRPCTransport(map[int]string{1: listener.Addr().String()})
+	for range 3 {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		reply, err := transport.AppendEntries(ctx, 1, AppendEntriesArgs{Term: 3})
+		cancel()
+		if err == nil {
+			t.Fatal("AppendEntries answered before the slow peer did")
+		}
+		if reply != (AppendEntriesReply{}) {
+			t.Fatalf("a call that gave up returned %+v, want the zero reply", reply)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
