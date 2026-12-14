@@ -37,7 +37,13 @@ func ServeRPC(listener net.Listener, handler RPCHandler) {
 	if err := server.RegisterName("Raft", &raftService{handler: handler}); err != nil {
 		panic(err)
 	}
-	server.Accept(listener)
+	for {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go server.ServeConn(connection)
+	}
 }
 
 type RPCTransport struct {
