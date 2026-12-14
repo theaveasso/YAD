@@ -1,6 +1,25 @@
 # How YAD works
 
-The write path, what YAD guarantees and how each guarantee is tested, its limitations, measured numbers and the milestones. The short version, with the architecture diagram, is the [README](../README.md).
+The packages, the write path, what YAD guarantees and how each guarantee is tested, its limitations, measured numbers and the milestones. The short version, with the architecture diagram, is the [README](../README.md).
+
+## The code
+
+| Package | What it is |
+|---|---|
+| `client` | The Go client: get, put, delete, scan, transactions, snapshots, the change feed |
+| `local` | A real cluster inside one process, for examples and tests |
+| `examples/` | Four programs: basics, transactions, batch, stream |
+| `cmd/yad-server`, `cmd/yad` | The server and the command-line client |
+| `internal/raft` | Raft: elections, log replication, snapshots, ReadIndex and leases |
+| `internal/lsm` | The storage engine: WAL, memtable, SSTables, compaction |
+| `internal/kvraft` | The replicated state machine: MVCC, transactions, the change feed, shard moves |
+| `internal/kvhttp` | The server's HTTP API, routing and forwarding; the only place kvraft meets HTTP |
+| `internal/kvclient` | The HTTP client the CLI, the tests and `client` share |
+| `internal/wire` | What crosses the wire: request and response types, headers, errors |
+| `internal/datanode` | Starts one data replica, for `yad-server` and `local` alike |
+| `internal/shardctrl` | The shard controller: which group owns which shard |
+| `internal/backup`, `internal/snapshotarchive`, `internal/objectstore` | Consistent cluster backups and snapshots in S3 |
+| `internal/linearizability`, `internal/serialcheck`, `internal/txnworkload` | The checkers and workloads the tests use |
 
 ## The write path
 
