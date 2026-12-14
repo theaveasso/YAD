@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go test -count=1 -timeout 900s -run '^TestFullClusterRestoreFromS3$' -v ./cmd/yad-server/
+      - run: go test -count=1 -timeout 900s -run '^(TestFullClusterRestoreFromS3|TestClusterKillLeader|TestClusterRestartFollower|TestClusterRestartAll|TestClusterWipedNodeRestoresFromS3|TestShardedProcessesMoveShardsToANewGroup)$' -v ./cmd/yad-server/
       - run: go test -count=1 -timeout 900s -run '^(TestChangeFeedUnderFaults|TestChangeFeedTrimsAndResyncsUnderFaults|TestChangeFeedCatchesALostMove|TestBankTransfersKeepTheTotalUnderFaults|TestSerializableBankAndBookingsUnderFaults)$' -v ./internal/kvraft/
   infra:
     runs-on: ubuntu-latest
