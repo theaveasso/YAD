@@ -52,6 +52,19 @@ Prometheus reads plain text. No library (the project is standard library only), 
 - The jars are **cumulative**: a 3 ms request goes into *every* jar from "≤ 5 ms" up, not just the first. So the loop has no `break`.
 - That's what lets Prometheus answer "which jar holds 99% of the requests?" (p99) by looking at running totals.
 
+**Later: what's going on inside (added after M9).** The first metrics only answered "how slow are requests?". When something is slow you also want to know *where*, so `/metrics` now shows the two layers underneath each group:
+
+| Metric | Question it answers |
+|---|---|
+| `yad_raft_log_entries` | How many entries since the last snapshot? Growing without stopping means snapshots aren't happening. |
+| `yad_raft_snapshot_index`, `yad_raft_state_bytes` | Where the last snapshot ends; how big Raft's state file is. |
+| `yad_raft_persists_total`, `yad_raft_persist_seconds_total` | Counters, so `rate(seconds) ÷ rate(persists)` = average time to write Raft's state per write. This is the disk cost every write pays. |
+| `yad_lsm_memtable_bytes` | How full the in-memory table is before the next flush. |
+| `yad_lsm_tables`, `yad_lsm_table_bytes` | How many SSTable files and how big. Many small tables means compaction is falling behind. |
+| `yad_lsm_flushes_total`, `yad_lsm_compactions_total` | How often the engine writes and merges files. |
+
+The Grafana dashboard got six panels for them: apply lag, log entries since the snapshot, state write time per write, SSTables and their size, memtable size, and flushes and compactions per minute. `TestMetricsCoverRaftAndStorage` starts a real in-process cluster and checks that the names show up.
+
 ---
 
 ## What Kubernetes needed (and why)

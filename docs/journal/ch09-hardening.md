@@ -161,6 +161,12 @@ The kvraft server calls it after applying entry `index`, once the Raft state is 
 
 If a follower needs entry 50 but the leader's log now starts at 900, the leader can't send entry 50. Instead `replicateTo` sees `nextIndex <= snapshotIndex` and calls `sendSnapshotTo` (Claude), which sends the whole snapshot.
 
+**How long may a snapshot take to arrive? (fixed after M9.)** At first the send had a flat 200 ms deadline, and the leader started a new send on every heartbeat (50 ms). That's fine for the small snapshots in the tests, but a follower that needed a 40 MB snapshot could never catch up: every send was cut off at 200 ms, and four more were already queued behind it. Two changes:
+- The deadline now grows with the size: `4 × heartbeat + size ÷ 10 MB/s` (`snapshotSendBudget`). 10 MB/s is a deliberately slow link, so a real network finishes well inside it.
+- **Only one snapshot is in flight to each follower** (`sendingSnapshot`). Heartbeats that come due while one is being sent don't start another.
+
+`TestALargeSnapshotGetsTimeToArrive` pushes 8 MB through a fake 20 MB/s link (about 400 ms, double the old deadline), and `TestOnlyOneSnapshotIsInFlightToAPeer` fires five sends at once and expects one on the wire.
+
 The follower's side (`HandleInstallSnapshot`, I wrote this):
 1. Old term → refuse. Otherwise follow this leader and reset the election timer.
 2. Snapshot not newer than what I've already committed → ignore it (it arrived late).
@@ -288,7 +294,7 @@ The Raft suite passes `-count=5` with `-race`; the nemesis test passes `-count=5
 ## Limits (on purpose), and what's next
 
 - **Fixed membership:** still 3 (or 5) known nodes. Adding or removing a node safely (joint consensus) is in the backlog.
-- **Snapshots are sent in one message** and built by scanning the whole database. Fine for megabytes, not for gigabytes; chunked transfer is in the backlog.
+- **Snapshots are sent in one message** and built by scanning the whole database. Fine for megabytes, not for gigabytes; chunked transfer is in the backlog. (The send deadline now scales with the snapshot's size, see above, so tens of megabytes do get through.)
 - ~~**No pre-vote**~~: fixed right after M3, see [ch09-prevote.md](ch09-prevote.md).
 - **Every read goes through the log:** correct, but slow. Read-index / leases are the next optimization, and the nemesis test is ready to check them.
 - **The whole Raft state file is rewritten on every `persist()`**; a real system appends to a write-ahead log.
