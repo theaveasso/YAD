@@ -19,10 +19,13 @@ func TestProposeOnFollower(t *testing.T) {
 func TestBasicAgree(t *testing.T) {
 	cluster := newTestCluster(t, 3)
 	cluster.checkOneLeader()
-	for wantIndex := 1; wantIndex <= 3; wantIndex++ {
-		if index := cluster.one(fmt.Sprintf("command-%d", wantIndex), 3); index != wantIndex {
-			t.Fatalf("command committed at index %d, want %d", index, wantIndex)
+	previous := cluster.one("command-1", 3)
+	for number := 2; number <= 3; number++ {
+		index := cluster.one(fmt.Sprintf("command-%d", number), 3)
+		if index != previous+1 {
+			t.Fatalf("command committed at index %d, want %d", index, previous+1)
 		}
+		previous = index
 	}
 }
 

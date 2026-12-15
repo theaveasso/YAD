@@ -346,10 +346,10 @@ func (server *Server) applyMessage(message raft.ApplyMsg) {
 	server.appliedIndex = message.Index
 	server.stateMu.Unlock()
 	server.signalApplied()
+	server.wakeWaiter(message.Index, result)
 	if err != nil {
 		return
 	}
-	server.wakeWaiter(message.Index, result)
 	server.snapshotIfNeeded(message.Index)
 }
 

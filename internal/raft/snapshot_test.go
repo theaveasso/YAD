@@ -186,8 +186,12 @@ func TestSnapshotInstallCrash(t *testing.T) {
 
 func TestSnapshotSurvivesRestart(t *testing.T) {
 	cluster := newTestCluster(t, 3)
+	middle, last := 0, 0
 	for number := range 50 {
-		cluster.one(fmt.Sprintf("before-%d", number), 3)
+		last = cluster.one(fmt.Sprintf("before-%d", number), 3)
+		if number == 24 {
+			middle = last
+		}
 	}
 	for _, id := range cluster.peers {
 		cluster.crash(id)
@@ -195,10 +199,10 @@ func TestSnapshotSurvivesRestart(t *testing.T) {
 	for _, id := range cluster.peers {
 		cluster.restart(id)
 	}
-	if index := cluster.one("after", 3); index != 51 {
-		t.Fatalf("index after restarting everyone = %d, want 51", index)
+	if index := cluster.one("after", 3); index <= last {
+		t.Fatalf("index after restarting everyone = %d, want after %d", index, last)
 	}
-	if _, command := cluster.committedCount(25); !strings.HasPrefix(command, "before-24") {
-		t.Fatalf("index 25 = %q after restart, want before-24", command)
+	if _, command := cluster.committedCount(middle); !strings.HasPrefix(command, "before-24") {
+		t.Fatalf("index %d = %q after restart, want before-24", middle, command)
 	}
 }

@@ -125,8 +125,8 @@ func TestLeaseAnchorsAtSendTime(t *testing.T) {
 	lease := config.ElectionTimeoutMin - config.MaxClockDrift
 	clock.Advance(lease - 30*time.Millisecond - time.Millisecond)
 	index, term, held := leader.LeaseRead()
-	if !held || index != 1 || term != 1 {
-		t.Fatalf("LeaseRead = %d, %d, %v just before the lease ends, want 1, 1, true", index, term, held)
+	if !held || index != 2 || term != 1 {
+		t.Fatalf("LeaseRead = %d, %d, %v just before the lease ends, want 2, 1, true: the entry and the leader's own empty one", index, term, held)
 	}
 	clock.Advance(time.Millisecond)
 	if _, _, held := leader.LeaseRead(); held {
@@ -140,17 +140,17 @@ func TestNewLeaderHasNoLeaseUntilItCommits(t *testing.T) {
 	leader.mu.Lock()
 	leader.currentTerm = 2
 	leader.becomeLeader()
+	args := AppendEntriesArgs{Term: leader.currentTerm, LeaderID: leader.config.ID, PrevLogIndex: leader.lastIndex() - 1}
+	leader.handleAppendEntriesReply(1, args, AppendEntriesReply{Term: leader.currentTerm, Success: true}, heartbeatSend{at: clock.Now()})
 	leader.mu.Unlock()
-	ackHeartbeat(leader, 1, heartbeatSend{at: clock.Now()})
 	if _, _, held := leader.LeaseRead(); held {
 		t.Fatal("held a lease with no entry of its own term committed: its commit index may miss acknowledged writes")
 	}
 	leader.mu.Lock()
-	leader.log = append(leader.log, LogEntry{Term: 2})
 	leader.commitIndex = leader.lastIndex()
 	leader.mu.Unlock()
-	if index, _, held := leader.LeaseRead(); !held || index != 3 {
-		t.Fatalf("LeaseRead = %d, %v after committing in its term, want 3, true", index, held)
+	if index, _, held := leader.LeaseRead(); !held || index != 4 {
+		t.Fatalf("LeaseRead = %d, %v after committing in its term, want 4, true", index, held)
 	}
 }
 

@@ -25,10 +25,7 @@ const (
 	operationJoin  = "join"
 	operationLeave = "leave"
 	operationMove  = "move"
-	operationNoop  = "noop"
 )
-
-const noopCheckInterval = 10 * time.Millisecond
 
 type command struct {
 	Operation string
@@ -70,39 +67,12 @@ func NewServer(node *raft.Node, applyCh <-chan raft.ApplyMsg) *Server {
 // NewServerWith is NewServer with hooks.
 func NewServerWith(node *raft.Node, applyCh <-chan raft.ApplyMsg, options ServerOptions) *Server {
 	server := &Server{node: node, options: options, configs: NewConfigs(), waiters: map[int]chan applyResult{}, appliedChanged: make(chan struct{})}
-	stopped := make(chan struct{})
 	go func() {
-		defer close(stopped)
 		for message := range applyCh {
 			server.apply(message)
 		}
 	}()
-	go server.commitANoopInEachTerm(stopped)
 	return server
-}
-
-func (server *Server) commitANoopInEachTerm(stopped <-chan struct{}) {
-	ticker := time.NewTicker(noopCheckInterval)
-	defer ticker.Stop()
-	proposedIn := -1
-	for {
-		select {
-		case <-stopped:
-			return
-		case <-ticker.C:
-		}
-		term, isLeader := server.node.State()
-		if !isLeader || term == proposedIn {
-			continue
-		}
-		var buffer bytes.Buffer
-		if gob.NewEncoder(&buffer).Encode(command{Operation: operationNoop}) != nil {
-			continue
-		}
-		if _, proposedTerm, stillLeader := server.node.Propose(buffer.Bytes()); stillLeader {
-			proposedIn = proposedTerm
-		}
-	}
 }
 
 // ReadQuery answers config num only once this replica has applied everything committed when the query arrived (ReadIndex); a config it already has is answered at once, since configs never change.
@@ -223,6 +193,7 @@ func (server *Server) apply(message raft.ApplyMsg) {
 
 	var applied command
 	if err := gob.NewDecoder(bytes.NewReader(message.Command)).Decode(&applied); err != nil {
+		server.wakeWaiter(message.Index, applyResult{})
 		return
 	}
 	result := applyResult{requestID: applied.RequestID}
@@ -237,8 +208,12 @@ func (server *Server) apply(message raft.ApplyMsg) {
 	if server.options.OnConfig != nil && len(server.configs.history) > newestBefore {
 		server.options.OnConfig(server.configs.Latest())
 	}
-	if waiter, found := server.waiters[message.Index]; found {
-		delete(server.waiters, message.Index)
+	server.wakeWaiter(message.Index, result)
+}
+
+func (server *Server) wakeWaiter(index int, result applyResult) {
+	if waiter, found := server.waiters[index]; found {
+		delete(server.waiters, index)
 		waiter <- result
 	}
 }
