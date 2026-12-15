@@ -22,6 +22,7 @@ type testCluster struct {
 	unreliable bool
 	persisters []*raft.MemoryPersister
 	configure  func(config *raft.Config)
+	wrap       func(raft.Transport) raft.Transport
 
 	mu          sync.Mutex
 	everStarted []*Server
@@ -39,17 +40,22 @@ func newTestClusterWith(t *testing.T, size int, options ServerOptions) *testClus
 }
 
 func newTestClusterFull(t *testing.T, size int, options ServerOptions, unreliable bool) *testCluster {
-	return newTestClusterOf(t, size, options, unreliable, nil)
+	return newTestClusterOf(t, size, options, unreliable, nil, nil)
 }
 
 func newTestClusterConfigured(t *testing.T, size int, options ServerOptions, configure func(config *raft.Config)) *testCluster {
-	return newTestClusterOf(t, size, options, false, configure)
+	return newTestClusterOf(t, size, options, false, configure, nil)
 }
 
-func newTestClusterOf(t *testing.T, size int, options ServerOptions, unreliable bool, configure func(config *raft.Config)) *testCluster {
+func newTestClusterWrapped(t *testing.T, configure func(config *raft.Config), wrap func(raft.Transport) raft.Transport) *testCluster {
+	return newTestClusterOf(t, 3, ServerOptions{}, false, configure, wrap)
+}
+
+func newTestClusterOf(t *testing.T, size int, options ServerOptions, unreliable bool, configure func(config *raft.Config), wrap func(raft.Transport) raft.Transport) *testCluster {
 	t.Helper()
 	cluster := &testCluster{
 		configure:  configure,
+		wrap:       wrap,
 		t:          t,
 		network:    raft.NewNetwork(),
 		options:    options,
@@ -82,6 +88,9 @@ func (cluster *testCluster) startServer(id int) {
 	transport := cluster.network.TransportFor(id)
 	if cluster.unreliable {
 		transport = raft.NewFaultyTransport(transport, raft.Unreliable, rand.Uint64())
+	}
+	if cluster.wrap != nil {
+		transport = cluster.wrap(transport)
 	}
 	config := raft.DefaultConfig(id, cluster.peers)
 	if cluster.configure != nil {

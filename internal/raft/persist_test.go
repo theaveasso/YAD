@@ -40,9 +40,7 @@ func TestPersistLogSurvivesRestart(t *testing.T) {
 func TestPersistBasic(t *testing.T) {
 	cluster := newTestCluster(t, 3)
 	cluster.checkOneLeader()
-	if index := cluster.one("first", 3); index != 1 {
-		t.Fatalf("first index = %d", index)
-	}
+	first := cluster.one("first", 3)
 
 	for _, id := range cluster.peers {
 		cluster.crash(id)
@@ -50,14 +48,15 @@ func TestPersistBasic(t *testing.T) {
 	for _, id := range cluster.peers {
 		cluster.restart(id)
 	}
-	if index := cluster.one("after-restart-all", 3); index != 2 {
-		t.Fatalf("after restarting every node the command landed at index %d, want 2: the log was not persisted", index)
+	afterAll := cluster.one("after-restart-all", 3)
+	if afterAll <= first {
+		t.Fatalf("after restarting every node the command landed at index %d, not after %d: the log was not persisted", afterAll, first)
 	}
 
 	leader := cluster.checkOneLeader()
 	cluster.restart(leader)
-	if index := cluster.one("after-restart-leader", 3); index != 3 {
-		t.Fatalf("index = %d, want 3", index)
+	if index := cluster.one("after-restart-leader", 3); index <= afterAll {
+		t.Fatalf("index = %d, want after %d", index, afterAll)
 	}
 }
 

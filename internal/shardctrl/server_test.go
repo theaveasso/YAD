@@ -227,3 +227,22 @@ func TestControllerAfterAFullRestartNeverAnswersAnOldConfig(t *testing.T) {
 		t.Fatalf("Latest after the restart = %d, %v; want %d", latest.Num, err, before.Num)
 	}
 }
+
+func TestAnEmptyEntryWakesTheRequestItDisplaced(t *testing.T) {
+	applyCh := make(chan raft.ApplyMsg)
+	defer close(applyCh)
+	server := NewServer(nil, applyCh)
+	waiter := make(chan applyResult, 1)
+	server.mu.Lock()
+	server.waiters[1] = waiter
+	server.mu.Unlock()
+	applyCh <- raft.ApplyMsg{Index: 1}
+	select {
+	case result := <-waiter:
+		if result.requestID != 0 {
+			t.Fatalf("woken with request %d, want none: a new leader's empty entry answers no request", result.requestID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a request whose index went to a new leader's empty entry was left waiting for its timeout instead of hearing it lost leadership")
+	}
+}

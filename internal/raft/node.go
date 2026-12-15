@@ -544,6 +544,9 @@ func (node *Node) becomeLeader() {
 	node.ackedSendTime = map[int]time.Time{}
 	node.ackedRound = map[int]uint64{}
 	node.peerProtocol = map[int]int{}
+	node.log = append(node.log, LogEntry{Term: node.currentTerm})
+	node.persist()
+	wake(node.replicateNow)
 }
 
 func (node *Node) sendHeartbeats() {

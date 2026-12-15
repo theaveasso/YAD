@@ -12,8 +12,8 @@ func TestStatsReportTheLogAndItsPersistence(t *testing.T) {
 		node.Propose([]byte("command"))
 	}
 	stats := node.Stats()
-	if stats.LogEntries != 5 {
-		t.Fatalf("LogEntries = %d after 5 proposals, want 5", stats.LogEntries)
+	if stats.LogEntries != 6 {
+		t.Fatalf("LogEntries = %d after 5 proposals, want 6: the proposals and the leader's own empty entry", stats.LogEntries)
 	}
 	if stats.Persists < 5 || stats.StateBytes == 0 {
 		t.Fatalf("stats = %+v; want at least 5 persists and the state's size", stats)

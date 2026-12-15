@@ -81,25 +81,44 @@ func TestLeaseReadFallsBackToReadIndex(t *testing.T) {
 	}
 }
 
-func TestFirstReadAfterElectionGoesThroughTheLog(t *testing.T) {
-	sawLogRead := false
-	for election := 0; election < 10 && !sawLogRead; election++ {
-		cluster := newTestCluster(t)
-		leader := cluster.servers[cluster.leader()]
-		if _, err := readWith(leader, ReadIndexed, "k"); !errors.Is(err, kv.ErrNotFound) {
-			t.Fatalf("first read: %v", err)
-		}
-		sawLogRead = leader.reads.count(OperationGet, pathLog) == 1
-		for attempt := 0; attempt < 5 && leader.reads.count(OperationGet, pathReadIndex) == 0; attempt++ {
-			readWith(cluster.servers[cluster.leader()], ReadIndexed, "k")
-			leader = cluster.servers[cluster.leader()]
-		}
-		if leader.reads.count(OperationGet, pathReadIndex) == 0 {
-			t.Fatal("no read used ReadIndex after the term had a committed entry")
+type entryGate struct {
+	raft.Transport
+	open <-chan struct{}
+}
+
+func (gate entryGate) AppendEntries(ctx context.Context, peerID int, args raft.AppendEntriesArgs) (raft.AppendEntriesReply, error) {
+	if len(args.Entries) > 0 {
+		select {
+		case <-gate.open:
+		case <-ctx.Done():
+			return raft.AppendEntriesReply{}, ctx.Err()
 		}
 	}
-	if !sawLogRead {
-		t.Fatal("in 10 elections no first read went through the log; a read that lands before the term commits must, as ReadIndex is not safe yet")
+	return gate.Transport.AppendEntries(ctx, peerID, args)
+}
+
+func TestFirstReadAfterElectionGoesThroughTheLog(t *testing.T) {
+	open := make(chan struct{})
+	slowElections := func(config *raft.Config) {
+		config.ElectionTimeoutMin = 2 * time.Second
+		config.ElectionTimeoutMax = 3 * time.Second
+	}
+	cluster := newTestClusterWrapped(t, slowElections, func(transport raft.Transport) raft.Transport {
+		return entryGate{Transport: transport, open: open}
+	})
+	leader := cluster.servers[cluster.leader()]
+	time.AfterFunc(200*time.Millisecond, func() { close(open) })
+	if _, err := readWith(leader, ReadIndexed, "k"); !errors.Is(err, kv.ErrNotFound) {
+		t.Fatalf("first read: %v", err)
+	}
+	if logReads := leader.reads.count(OperationGet, pathLog); logReads != 1 {
+		t.Fatalf("log reads %d after the first read, want 1: the leader's term had nothing committed, so ReadIndex was not safe yet", logReads)
+	}
+	if _, err := readWith(leader, ReadIndexed, "k"); !errors.Is(err, kv.ErrNotFound) {
+		t.Fatalf("second read: %v", err)
+	}
+	if leader.reads.count(OperationGet, pathReadIndex) == 0 {
+		t.Fatal("no read used ReadIndex after the term had a committed entry")
 	}
 }
 

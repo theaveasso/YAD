@@ -113,3 +113,21 @@ func TestKVSnapshotRestart(t *testing.T) {
 func storedValue(store *memstore.Store, key string) ([]byte, error) {
 	return newestStored(store, key)
 }
+
+func TestAnEmptyEntryWakesTheRequestItDisplaced(t *testing.T) {
+	server := NewServer(nil, memstore.New(), make(chan raft.ApplyMsg), raft.NewMemoryPersister(), ServerOptions{})
+	t.Cleanup(server.Close)
+	waiter := make(chan applyResult, 1)
+	server.mu.Lock()
+	server.waiters[1] = waiter
+	server.mu.Unlock()
+	server.applyMessage(raft.ApplyMsg{Index: 1})
+	select {
+	case result := <-waiter:
+		if result.requestID != 0 {
+			t.Fatalf("woken with request %d, want none: a new leader's empty entry answers no request", result.requestID)
+		}
+	default:
+		t.Fatal("a request whose index went to a new leader's empty entry was left waiting for its timeout instead of hearing it lost leadership")
+	}
+}
