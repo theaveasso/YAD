@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -120,5 +121,24 @@ func TestStartGivesUpOnAnErrorThatIsNotAMissingLeader(t *testing.T) {
 	}
 	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("waitForLeader took %v to give up on an error retrying cannot fix", waited)
+	}
+}
+
+func TestMetricsCoverRaftAndStorage(t *testing.T) {
+	cluster := startCluster(t)
+	defer cluster.Close()
+	response, err := http.Get("http://" + strings.Split(cluster.Addresses(), ",")[0] + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"yad_raft_log_entries", "yad_raft_state_bytes", "yad_raft_persist_seconds_total", "yad_lsm_memtable_bytes", "yad_lsm_tables", "yad_lsm_compactions_total"} {
+		if !strings.Contains(string(body), "\n"+name) {
+			t.Errorf("/metrics has no %s", name)
+		}
 	}
 }

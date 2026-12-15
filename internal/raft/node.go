@@ -52,6 +52,14 @@ type Node struct {
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
+
+	replicateNow chan struct{}
+	applyNow     chan struct{}
+
+	sendingSnapshot map[int]bool
+
+	persists    int
+	persistTime time.Duration
 }
 
 type persistentState struct {
@@ -86,6 +94,10 @@ func NewNode(config Config, transport Transport, persister Persister, applyCh ch
 		peerProtocol:  map[int]int{},
 		ackedRound:    map[int]uint64{},
 		stopCh:        make(chan struct{}),
+		replicateNow:  make(chan struct{}, 1),
+		applyNow:      make(chan struct{}, 1),
+
+		sendingSnapshot: map[int]bool{},
 	}
 	state, err := persister.ReadState()
 	if err != nil {
@@ -134,9 +146,12 @@ func (node *Node) save(snapshot []byte) {
 	if err := gob.NewEncoder(&buffer).Encode(saved); err != nil {
 		panic(err)
 	}
+	started := time.Now()
 	if err := node.persister.Save(buffer.Bytes(), snapshot); err != nil {
 		panic(err)
 	}
+	node.persists++
+	node.persistTime += time.Since(started)
 }
 
 func (node *Node) readPersist(state []byte) error {
@@ -167,6 +182,8 @@ func (node *Node) runApplier() {
 		case <-node.stopCh:
 			return
 		case <-ticker.C:
+			node.applyCommitted()
+		case <-node.applyNow:
 			node.applyCommitted()
 		}
 	}
@@ -215,6 +232,8 @@ func (node *Node) run() {
 		case <-node.stopCh:
 			return
 		case <-ticker.C:
+			node.tick()
+		case <-node.replicateNow:
 			node.tick()
 		}
 	}
@@ -424,6 +443,7 @@ func (node *Node) handleAppendEntries(args AppendEntriesArgs) AppendEntriesReply
 	lastNewIndex := args.PrevLogIndex + len(args.Entries)
 	if args.LeaderCommit > node.commitIndex {
 		node.commitIndex = min(args.LeaderCommit, lastNewIndex)
+		wake(node.applyNow)
 	}
 	node.stopWaitingIfCaughtUp(args)
 
@@ -581,9 +601,20 @@ func (node *Node) replicateTo(peerID int) {
 	}
 }
 
+// slowestSnapshotLink is the transfer rate a snapshot is given time for; a slower link never finishes sending one.
+const slowestSnapshotLink = 10 << 20
+
+func snapshotSendBudget(heartbeat time.Duration, size int) time.Duration {
+	return 4*heartbeat + time.Duration(size)*time.Second/slowestSnapshotLink
+}
+
 func (node *Node) sendSnapshotTo(peerID int) {
 	node.mu.Lock()
 	if node.role != Leader {
+		node.mu.Unlock()
+		return
+	}
+	if node.sendingSnapshot[peerID] {
 		node.mu.Unlock()
 		return
 	}
@@ -592,6 +623,7 @@ func (node *Node) sendSnapshotTo(peerID int) {
 		node.mu.Unlock()
 		return
 	}
+	node.sendingSnapshot[peerID] = true
 	args := InstallSnapshotArgs{
 		Term:              node.currentTerm,
 		LeaderID:          node.config.ID,
@@ -602,15 +634,16 @@ func (node *Node) sendSnapshotTo(peerID int) {
 	sent := heartbeatSend{at: node.now(), round: node.readRound}
 	node.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), node.config.HeartbeatInterval*4)
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotSendBudget(node.config.HeartbeatInterval, len(snapshot)))
 	reply, err := node.transport.InstallSnapshot(ctx, peerID, args)
 	cancel()
-	if err != nil {
-		return
-	}
 
 	node.mu.Lock()
 	defer node.mu.Unlock()
+	delete(node.sendingSnapshot, peerID)
+	if err != nil {
+		return
+	}
 	if reply.Term > node.currentTerm {
 		node.becomeFollower(reply.Term)
 		return
@@ -672,6 +705,7 @@ func (node *Node) HandleInstallSnapshot(args InstallSnapshotArgs) InstallSnapsho
 	node.lastApplied = args.LastIncludedIndex
 	node.persistWithSnapshot(args.Data)
 	node.pendingSnapshot = &ApplyMsg{SnapshotValid: true, Snapshot: args.Data, SnapshotIndex: args.LastIncludedIndex, SnapshotTerm: args.LastIncludedTerm}
+	wake(node.applyNow)
 	return InstallSnapshotReply{Term: node.currentTerm}
 }
 
@@ -711,6 +745,7 @@ func (node *Node) advanceCommitIndex() {
 		}
 		if replicas >= node.majority() {
 			node.commitIndex = candidateIndex
+			wake(node.applyNow)
 			return
 		}
 	}
@@ -747,6 +782,15 @@ func (node *Node) Propose(command []byte) (index, term int, isLeader bool) {
 	node.log = append(node.log, LogEntry{Term: node.currentTerm, Command: command})
 	node.lastHeartbeatSent = time.Time{}
 	node.persist()
+	wake(node.replicateNow)
 
 	return node.lastIndex(), node.currentTerm, true
+}
+
+// wake asks a loop to run now instead of at its next tick; a wake already pending covers this one.
+func wake(loop chan struct{}) {
+	select {
+	case loop <- struct{}{}:
+	default:
+	}
 }
